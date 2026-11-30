@@ -521,9 +521,11 @@ request and response** in `menuconfig` (verbose; turn it off afterwards).
   led_strip) come through the ESP-IDF component manager under their own
   licenses.
 
-The AirPlay 2 protocol, clock, Wi-Fi, web server and other components come
-from the sister project for 5.1 / 7.1,
-[esp32-airplay2-surround](https://github.com/Kristian8606/esp32-airplay2-surround).
+Sister project by the same author, for 5.1 / 7.1:
+[esp32-airplay2-surround](https://github.com/Kristian8606/esp32-airplay2-surround),
+a Gateway and one speaker per channel. The AirPlay 2 protocol, clock, Wi-Fi,
+web server and other components have the same origin; each project carries
+its own copy ([`docs/PORTING.md`](docs/PORTING.md)).
 AAC decoding through [fdk-aac](https://github.com/mstorsjo/fdk-aac).
 
 AirPlay, Apple TV, HomePod and HomeKit are trademarks of Apple Inc. This project is not
