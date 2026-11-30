@@ -12,3 +12,6 @@ sdkconfig.*
 # macOS metadata
 .DS_Store
 **/.DS_Store
+
+# Roadmaps are working notes, kept locally (docs/ holds what readers need)
+ROADMAP_*.md
