@@ -50,8 +50,9 @@ jobs:
           # I2S BCK 9 / DIN 10 / LRCK 11) are picked up automatically.
           idf.py set-target esp32s3
           idf.py build
-          # One image that can be flashed at offset 0x0.
-          idf.py merge-bin -o build/airplay-esp32-n16r8-merged.bin
+          # One image that can be flashed at offset 0x0. idf.py runs merge-bin
+          # from inside build/, so the output path is relative to build/.
+          idf.py merge-bin -o airplay-esp32-n16r8-merged.bin
 
       - name: Collect artifacts
         shell: bash
