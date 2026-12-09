@@ -1,0 +1,81 @@
+name: Build ESP32-S3 N16R8 firmware
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write # needed only to attach binaries to a GitHub Release on tags
+
+concurrency:
+  group: build-n16r8-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build (ESP-IDF v6.1, esp32s3, N16R8)
+    runs-on: ubuntu-latest
+    container:
+      # main/idf_component.yml requires idf >= 6.1
+      image: espressif/idf:v6.1
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Read firmware version
+        id: ver
+        shell: bash
+        run: echo "version=$(tr -d '[:space:]' < VERSION)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache ESP-IDF component manager downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            managed_components
+            ~/.cache/Espressif/ComponentManager
+          key: idf-components-${{ hashFiles('dependencies.lock', 'main/idf_component.yml', 'components/**/idf_component.yml') }}
+          restore-keys: idf-components-
+
+      - name: Build
+        shell: bash
+        run: |
+          . "$IDF_PATH/export.sh"
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          # sdkconfig.defaults + sdkconfig.defaults.esp32s3 (16 MB flash, octal PSRAM,
+          # I2S BCK 9 / DIN 10 / LRCK 11) are picked up automatically.
+          idf.py set-target esp32s3
+          idf.py build
+          # One image that can be flashed at offset 0x0.
+          idf.py merge-bin -o build/airplay-esp32-n16r8-merged.bin
+
+      - name: Collect artifacts
+        shell: bash
+        run: |
+          mkdir -p dist
+          VER="${{ steps.ver.outputs.version }}"
+          cp build/airplay-esp32-n16r8-merged.bin "dist/airplay2-esp32_${VER}_esp32s3_n16r8_merged.bin"
+          # OTA image (flash through the web UI / OTA, keeps saved settings)
+          cp "build/airplay-esp32_${VER}.bin" "dist/airplay2-esp32_${VER}_esp32s3_n16r8_app-ota.bin"
+          cp build/bootloader/bootloader.bin build/partition_table/partition-table.bin build/ota_data_initial.bin dist/
+          cp build/flasher_args.json dist/
+          (cd dist && sha256sum * > SHA256SUMS.txt)
+          ls -l dist
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: airplay2-esp32-${{ steps.ver.outputs.version }}-esp32s3-n16r8
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Attach to GitHub Release (tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*

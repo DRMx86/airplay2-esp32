@@ -263,13 +263,13 @@ menu "I2S Playout"
             BCLK). The suggested pin, when a DAC needs it, is GPIO 2.
     config I2S_BCK_IO
         int "I2S BCLK GPIO"
-        default 5
+        default 9
     config I2S_WS_IO
         int "I2S LRCK/WS GPIO"
-        default 6
+        default 11
     config I2S_DO_IO
         int "I2S DATA OUT GPIO"
-        default 4
+        default 10
 
     config AIRPLAY_I2S_KEEP_RUNNING
         bool "Keep I2S running (zeros) on pause, seek and track change"

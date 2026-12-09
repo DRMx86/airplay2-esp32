@@ -11,6 +11,14 @@
 
 # ESP32 AirPlay 2
 
+> [!NOTE]
+> **This is a fork** ([`DRMx86/airplay2-esp32`](https://github.com/DRMx86/airplay2-esp32))
+> of [Kristian8606/airplay-esp32](https://github.com/Kristian8606/airplay-esp32),
+> set up for the **ESP32-S3 N16R8** (16 MB flash, 8 MB PSRAM) with the I2S
+> pinout **BCK = GPIO 9, DIN = GPIO 10, LRCK = GPIO 11**, and with a GitHub
+> Actions workflow that builds the firmware (see
+> [Prebuilt firmware (GitHub Actions)](#prebuilt-firmware-github-actions)).
+
 **A wireless AirPlay 2 speaker built from a low-cost ESP32-S3 board, an I2S
 DAC or amplifier and the speaker of your choice.**
 
@@ -121,7 +129,7 @@ configured under **AirPlay Receiver** in `idf.py menuconfig`.
 
 | Part | Notes |
 |---|---|
-| **ESP32-S3 board with 8 MB flash and 8 MB PSRAM** (N8R8), e.g. ESP32-S3-DevKitC-1 N8R8 | PSRAM is required: the stream buffer alone takes 6 MB. Boards without PSRAM (or with 2 MB) will not work. |
+| **ESP32-S3 board with 16 MB flash and 8 MB PSRAM** (**N16R8**), e.g. ESP32-S3-DevKitC-1 N16R8 | PSRAM is required: the stream buffer alone takes 6 MB. Boards without PSRAM (or with 2 MB) will not work. The N16R8 uses **octal** PSRAM, so GPIO 35, 36 and 37 are not available for other uses. An N8R8 also works if you set the flash size to 8 MB in `menuconfig`. |
 | **Audio output**, one of: | |
 | &nbsp;&nbsp;• an **I2S amplifier** such as **MAX98357A** | Simplest: digital in, speaker out, about 3 W. Good for a small kitchen or desk speaker. |
 | &nbsp;&nbsp;• an **I2S DAC** such as **PCM5102A** + **any analogue amplifier** | Any size: mini (PAM8403, 2 × 3 W), medium or powerful (TPA3110 / TPA3116, TDA7498…), one- or two-channel. |
@@ -139,8 +147,10 @@ configured under **AirPlay Receiver** in `idf.py menuconfig`.
 ## Assembly and wiring
 
 > [!NOTE]
-> The GPIOs below are the defaults and can be changed in `menuconfig`
-> (see [Installation](#installation)).
+> The GPIOs below are the defaults of this fork and can be changed in
+> `menuconfig` (see [Installation](#installation)). The wiring pictures
+> `images/wiring-*.png|jpg` still show the original pins (BCK 5, LRCK 6,
+> DIN 4); **follow the tables**, not the pictures.
 
 ### Option A — I2S amplifier (MAX98357A)
 
@@ -148,9 +158,9 @@ configured under **AirPlay Receiver** in `idf.py menuconfig`.
 
 | ESP32-S3 | MAX98357A |
 |---|---|
-| GPIO 5 | BCLK |
-| GPIO 6 | LRC (WS) |
-| GPIO 4 | DIN |
+| GPIO 9 | BCLK |
+| GPIO 11 | LRC (WS) |
+| GPIO 10 | DIN |
 | 5V | VIN |
 | GND | GND |
 
@@ -168,9 +178,9 @@ configured under **AirPlay Receiver** in `idf.py menuconfig`.
 
 | ESP32-S3 | PCM5102A |
 |---|---|
-| GPIO 5 | BCK |
-| GPIO 6 | LCK (LRCK / WS) |
-| GPIO 4 | DIN |
+| GPIO 9 | BCK |
+| GPIO 11 | LCK (LRCK / WS) |
+| GPIO 10 | DIN |
 | 5V | VIN |
 | GND | GND |
 | — | SCK: not used (connect to GND, or close the module's SCK bridge) |
@@ -223,6 +233,30 @@ from the I2S wires.
 | Buttons: play/pause, next, previous, volume − / + | disabled | any free GPIO, to GND |
 | Wired latency measurement (ADC loopback) | 7 | DAC output → coupling capacitor + bias divider → ADC pin |
 
+## Prebuilt firmware (GitHub Actions)
+
+The workflow [`.github/workflows/drmx86-esp32s3-n16r8-build.yml`](.github/workflows/drmx86-esp32s3-n16r8-build.yml)
+builds the firmware with ESP-IDF v6.1 for `esp32s3` (N16R8 settings) on every
+push, pull request and tag `v*`, and can be started by hand from the
+**Actions** tab (**Run workflow**).
+
+Each run uploads an artifact `airplay2-esp32-<version>-esp32s3-n16r8`:
+
+| File | Use |
+|---|---|
+| `airplay2-esp32_<version>_esp32s3_n16r8_merged.bin` | complete image for a first flash at offset `0x0` (bootloader, partition table and app) |
+| `airplay2-esp32_<version>_esp32s3_n16r8_app-ota.bin` | app only, for **Firmware Update** in the web interface; keeps the saved Wi-Fi, name and EQ |
+| `bootloader.bin`, `partition-table.bin`, `ota_data_initial.bin`, `flasher_args.json` | separate parts, if you flash them yourself |
+| `SHA256SUMS.txt` | checksums |
+
+For a tag such as `v4.5.13` the files are also attached to the GitHub Release.
+
+First flash of the merged image (use `esptool` v4 or later):
+
+```bash
+esptool.py --chip esp32s3 -p PORT write_flash 0x0 airplay2-esp32_<version>_esp32s3_n16r8_merged.bin
+```
+
 ## Build
 
 The firmware builds with **ESP-IDF v6.1.x** on Linux, macOS and Windows.
@@ -266,8 +300,8 @@ then open a terminal with the ESP-IDF environment loaded
 ### 2. Get the code
 
 ```bash
-git clone https://github.com/Kristian8606/airplay-esp32.git
-cd airplay-esp32
+git clone https://github.com/DRMx86/airplay2-esp32.git
+cd airplay2-esp32
 ```
 
 ### 3. Configure (optional)
@@ -315,6 +349,8 @@ with it.
 2. **Name the speaker.** Find its IP address in your router (or the serial
    log), open `http://<board-ip>/` and set **AirPlay Device Name**, e.g.
    *Kitchen*. Until then it is called *ESP32 AirPlay* plus a short code.
+   To change that **built-in default** in the source, see
+   [Changing the default AirPlay name](#changing-the-default-airplay-name).
 3. **Play.** On an iPhone or iPad open Control Center → the **AirPlay** icon
    and pick the speaker; on a Mac use the AirPlay menu or the Music app; on an
    Apple TV use the audio output in Control Center.
@@ -456,6 +492,31 @@ leaves every speaker at the same moment.
 The FDK changes (32-bit output, hardware bit counting on the ESP32-S3,
 smaller buffers and the optional S32 limiter) are listed in
 [`components/fdk_aac/MODIFICATIONS.md`](components/fdk_aac/MODIFICATIONS.md).
+
+## Changing the default AirPlay name
+
+The name the speaker shows in the AirPlay menu is, in order of priority:
+
+1. the name saved in the board's NVS storage, set on the web page
+   (`http://<board-ip>/` → **AirPlay Device Name** → **Save Name**). This is the
+   normal way and needs no rebuild;
+2. otherwise the **built-in default** `ESP32 AirPlay` plus the last three hex
+   digits of the Wi-Fi MAC (for example `ESP32 AirPlay EC8`).
+
+To change the built-in default in the source, edit these two places and
+rebuild:
+
+| File | Define |
+|---|---|
+| [`components/settings/include/settings.h`](components/settings/include/settings.h) | `SETTINGS_DEFAULT_DEVICE_NAME` (the suffix is added by `settings_default_device_name()` in `components/settings/src/settings_core.c`) |
+| [`components/ap2_core/src/mdns/mdns_airplay_txt.h`](components/ap2_core/src/mdns/mdns_airplay_txt.h) | `MDNS_AIRPLAY_FALLBACK_NAME` (mDNS fallback) |
+
+Keep the new name short: `SETTINGS_DEFAULT_NAME_SIZE` in
+`components/settings/src/settings_core.h` sizes the buffer (`"ESP32 AirPlay "`
+plus three hex digits plus the NUL = 18) and must grow with a longer name. The
+placeholder text in `data/www/index.html` is only a hint. A board that already
+has a saved name keeps it; erase the NVS (`idf.py erase-flash` also wipes the
+saved Wi-Fi and EQ) to see the new default.
 
 ## Limitations
 
