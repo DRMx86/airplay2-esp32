@@ -14,7 +14,7 @@
 #define MDNS_AIRPLAY_LABEL_MAX 63
 /* The device name as read from the settings: 64 bytes and the NUL. */
 #define MDNS_AIRPLAY_DEVICE_NAME_LEN 65
-#define MDNS_AIRPLAY_FALLBACK_NAME "AirPlay"
+#define MDNS_AIRPLAY_FALLBACK_NAME "AirPlay Speaker"
 /* "AA:BB:CC:DD:EE:FF" and the NUL. */
 #define MDNS_AIRPLAY_MAC_STR_LEN 18
 #define MDNS_AIRPLAY_PUBLIC_KEY_LEN 32
