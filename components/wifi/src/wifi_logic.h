@@ -24,8 +24,8 @@
 #define WL_SCAN_TIMEOUT_MS 10000 /* a scan is stopped after this long */
 #define WL_SCAN_STOP_GRACE_MS 1000 /* then its SCAN_DONE is awaited this long */
 
-#define WL_DEFAULT_AP_SSID "ESP32-AirPlay-Setup"
-#define WL_DEFAULT_HOSTNAME_PREFIX "esp32-airplay-"
+#define WL_DEFAULT_AP_SSID "AirPlay Speaker Setup"
+#define WL_DEFAULT_HOSTNAME_PREFIX "airplay-speaker-"
 
 /* Security of an access point, as far as choosing a network cares. */
 typedef enum {
