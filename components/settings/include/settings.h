@@ -11,7 +11,7 @@
 /* The saved settings of both firmwares, in NVS: device name, Wi-Fi
  * networks, volume and the speaker's audio settings. See spec/spec.md. */
 
-#define SETTINGS_DEFAULT_DEVICE_NAME "ESP32 AirPlay"
+#define SETTINGS_DEFAULT_DEVICE_NAME "AirPlay Speaker"
 #define SETTINGS_MAX_WIFI_NETWORKS 8
 #define SETTINGS_WIFI_SSID_LEN 33     /* 32 bytes and the NUL */
 #define SETTINGS_WIFI_PASSWORD_LEN 65 /* 64 bytes and the NUL */
