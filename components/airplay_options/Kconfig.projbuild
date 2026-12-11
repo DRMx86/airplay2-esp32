@@ -1,7 +1,7 @@
 menu "AirPlay Receiver"
     config DEFAULT_AP_SSID
         string "Setup AP SSID"
-        default "ESP32-AirPlay-Setup"
+        default "AirPlay Setup"
     config DEFAULT_AP_PASSWORD
         string "Setup AP password"
         default ""
