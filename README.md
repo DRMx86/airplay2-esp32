@@ -14,8 +14,9 @@
 > [!NOTE]
 > **This is a fork** ([`DRMx86/airplay2-esp32`](https://github.com/DRMx86/airplay2-esp32))
 > of [Kristian8606/airplay-esp32](https://github.com/Kristian8606/airplay-esp32),
-> set up for the **ESP32-S3 N16R8** (16 MB flash, 8 MB PSRAM) with the I2S
-> pinout **BCK = GPIO 9, DIN = GPIO 10, LRCK = GPIO 11**, and with a GitHub
+> set up for the **Seeed Studio XIAO ESP32S3** (the plain board, not the
+> Sense; 8 MB flash, 8 MB octal PSRAM, i.e. **N8R8**) with the I2S pinout
+> **BCK = D8 (GPIO 7), LRCK = D9 (GPIO 8), DIN = D10 (GPIO 9)**, and with a GitHub
 > Actions workflow that builds the firmware (see
 > [Prebuilt firmware (GitHub Actions)](#prebuilt-firmware-github-actions)).
 
@@ -129,7 +130,7 @@ configured under **AirPlay Receiver** in `idf.py menuconfig`.
 
 | Part | Notes |
 |---|---|
-| **ESP32-S3 board with 16 MB flash and 8 MB PSRAM** (**N16R8**), e.g. ESP32-S3-DevKitC-1 N16R8 | PSRAM is required: the stream buffer alone takes 6 MB. Boards without PSRAM (or with 2 MB) will not work. The N16R8 uses **octal** PSRAM, so GPIO 35, 36 and 37 are not available for other uses. An N8R8 also works if you set the flash size to 8 MB in `menuconfig`. |
+| **Seeed Studio XIAO ESP32S3** (the plain board, not the Sense), 8 MB flash and 8 MB PSRAM (**N8R8**) | PSRAM is required: the stream buffer alone takes 6 MB. The XIAO's PSRAM is **octal**. Its USB-C port is the chip's native USB, so flashing works over it, but the default UART0 console (D6 / D7) needs a USB-UART adapter to read; the live log is also streamed to the web interface. |
 | **Audio output**, one of: | |
 | &nbsp;&nbsp;• an **I2S amplifier** such as **MAX98357A** | Simplest: digital in, speaker out, about 3 W. Good for a small kitchen or desk speaker. |
 | &nbsp;&nbsp;• an **I2S DAC** such as **PCM5102A** + **any analogue amplifier** | Any size: mini (PAM8403, 2 × 3 W), medium or powerful (TPA3110 / TPA3116, TDA7498…), one- or two-channel. |
@@ -156,11 +157,11 @@ configured under **AirPlay Receiver** in `idf.py menuconfig`.
 
 <a href="images/wiring-max98357a.png"><img src="images/wiring-max98357a.png" alt="MAX98357A wiring" width="420" align="right"></a>
 
-| ESP32-S3 | MAX98357A |
+| XIAO ESP32S3 | MAX98357A |
 |---|---|
-| GPIO 9 | BCLK |
-| GPIO 11 | LRC (WS) |
-| GPIO 10 | DIN |
+| D8 (GPIO 7) | BCLK |
+| D9 (GPIO 8) | LRC (WS) |
+| D10 (GPIO 9) | DIN |
 | 5V | VIN |
 | GND | GND |
 
@@ -176,11 +177,11 @@ configured under **AirPlay Receiver** in `idf.py menuconfig`.
 
 <a href="images/wiring-pcm5102a-2way.jpg"><img src="images/wiring-pcm5102a-2way.jpg" alt="PCM5102A wiring with a 2-channel amplifier" width="420" align="right"></a>
 
-| ESP32-S3 | PCM5102A |
+| XIAO ESP32S3 | PCM5102A |
 |---|---|
-| GPIO 9 | BCK |
-| GPIO 11 | LCK (LRCK / WS) |
-| GPIO 10 | DIN |
+| D8 (GPIO 7) | BCK |
+| D9 (GPIO 8) | LCK (LRCK / WS) |
+| D10 (GPIO 9) | DIN |
 | 5V | VIN |
 | GND | GND |
 | — | SCK: not used (connect to GND, or close the module's SCK bridge) |
@@ -228,24 +229,27 @@ from the I2S wires.
 
 | Function | Default GPIO | Notes |
 |---|---|---|
-| Amplifier enable / standby | 21 | switches the amplifier on while AirPlay is connected and off 5 minutes after it disconnects; active high or low |
-| WS2812 RGB VU LED | 38 | the on-board LED of many DevKitC boards; VU / colour music while playing |
+| Amplifier enable / standby | D1 (GPIO 2) | switches the amplifier on while AirPlay is connected and off 5 minutes after it disconnects; active high or low |
+| WS2812 RGB VU LED | disabled | the plain XIAO has no WS2812; enable it in `menuconfig` and pick a free header pin if you add one |
 | Buttons: play/pause, next, previous, volume − / + | disabled | any free GPIO, to GND |
-| Wired latency measurement (ADC loopback) | 7 | DAC output → coupling capacitor + bias divider → ADC pin |
+| Wired latency measurement (ADC loopback) | D0 (GPIO 1) | DAC output → coupling capacitor + bias divider → ADC pin |
+
+On the XIAO avoid D6 / D7 (GPIO 43 / 44, the UART0 console) and the USB pins.
+GPIO 21 is the on-board user LED and is not on the header.
 
 ## Prebuilt firmware (GitHub Actions)
 
-The workflow [`.github/workflows/drmx86-esp32s3-n16r8-build.yml`](.github/workflows/drmx86-esp32s3-n16r8-build.yml)
-builds the firmware with ESP-IDF v6.1 for `esp32s3` (N16R8 settings) on every
+The workflow [`.github/workflows/drmx86-xiao-esp32s3-n8r8-build.yml`](.github/workflows/drmx86-xiao-esp32s3-n8r8-build.yml)
+builds the firmware with ESP-IDF v6.1 for `esp32s3` (XIAO ESP32S3 N8R8 settings) on every
 push, pull request and tag `v*`, and can be started by hand from the
 **Actions** tab (**Run workflow**).
 
-Each run uploads an artifact `airplay2-esp32-<version>-esp32s3-n16r8`:
+Each run uploads an artifact `airplay2-esp32-<version>-xiao-esp32s3-n8r8`:
 
 | File | Use |
 |---|---|
-| `airplay2-esp32_<version>_esp32s3_n16r8_merged.bin` | complete image for a first flash at offset `0x0` (bootloader, partition table and app) |
-| `airplay2-esp32_<version>_esp32s3_n16r8_app-ota.bin` | app only, for **Firmware Update** in the web interface; keeps the saved Wi-Fi, name and EQ |
+| `airplay2-esp32_<version>_xiao_esp32s3_n8r8_merged.bin` | complete image for a first flash at offset `0x0` (bootloader, partition table and app) |
+| `airplay2-esp32_<version>_xiao_esp32s3_n8r8_app-ota.bin` | app only, for **Firmware Update** in the web interface; keeps the saved Wi-Fi, name and EQ |
 | `bootloader.bin`, `partition-table.bin`, `ota_data_initial.bin`, `flasher_args.json` | separate parts, if you flash them yourself |
 | `SHA256SUMS.txt` | checksums |
 
@@ -254,7 +258,7 @@ For a tag such as `v4.5.13` the files are also attached to the GitHub Release.
 First flash of the merged image (use `esptool` v4 or later):
 
 ```bash
-esptool.py --chip esp32s3 -p PORT write_flash 0x0 airplay2-esp32_<version>_esp32s3_n16r8_merged.bin
+esptool.py --chip esp32s3 -p PORT write_flash 0x0 airplay2-esp32_<version>_xiao_esp32s3_n8r8_merged.bin
 ```
 
 ## Build
@@ -362,7 +366,7 @@ with it.
 > [!TIP]
 > If your DAC or amplifier adds delay (a DSP, a soundbar input), set
 > **Output Latency** on the main page so this speaker stays in sync with the
-> rest of the group. With a wired loopback to GPIO 7 the board can measure it
+> rest of the group. With a wired loopback to D0 (GPIO 1) the board can measure it
 > itself (**Measure**).
 
 ## Settings

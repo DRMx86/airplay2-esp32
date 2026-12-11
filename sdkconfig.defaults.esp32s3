@@ -1,10 +1,24 @@
-# ESP32-S3 N16R8: 16 MB quad flash + 8 MB octal PSRAM
-CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
-CONFIG_ESPTOOLPY_FLASHSIZE="16MB"
+# Seeed Studio XIAO ESP32S3 (plain board, not Sense): 8 MB quad flash + 8 MB octal PSRAM (N8R8)
+CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y
+CONFIG_ESPTOOLPY_FLASHSIZE="8MB"
 CONFIG_SPIRAM_MODE_OCT=y
 # CONFIG_SPIRAM_MODE_QUAD is not set
+
+# I2S for a PCM5102 (no MCLK) on three neighbouring pins of the XIAO's right-hand header:
+#   BCK = D8 = GPIO 7, LCK (LRCK/WS) = D9 = GPIO 8, DIN = D10 = GPIO 9
+# D6 / D7 (GPIO 43 / 44) stay free for the UART0 console configured in sdkconfig.defaults.
 CONFIG_I2S_SCK_IO=-1
-# I2S pinout: BCK = GPIO 9, LRCK/WS = GPIO 11, DIN (data out) = GPIO 10
-CONFIG_I2S_BCK_IO=9
-CONFIG_I2S_WS_IO=11
-CONFIG_I2S_DO_IO=10
+CONFIG_I2S_BCK_IO=7
+CONFIG_I2S_WS_IO=8
+CONFIG_I2S_DO_IO=9
+
+# Optional extras moved onto pins the XIAO really exposes. The N16R8 defaults do not
+# exist here: GPIO 21 is the on-board user LED and GPIO 38 is not on the header, and
+# GPIO 7 (the old ADC loopback pin) is now the I2S BCK.
+# Amplifier enable on D1 = GPIO 2.
+CONFIG_AIRPLAY_AMP_GPIO=2
+# Wired latency measurement (ADC loopback) on D0 = GPIO 1 = ADC1 channel 0.
+CONFIG_AIRPLAY_LATENCY_CAL_GPIO=1
+# The plain XIAO has no WS2812 LED. Turn this on and set RGB_AUDIO_LED_GPIO
+# in menuconfig if you wire one to a free header pin.
+# CONFIG_ENABLE_RGB_AUDIO_LED is not set
