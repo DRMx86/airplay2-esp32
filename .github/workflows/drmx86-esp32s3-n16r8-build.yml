@@ -21,6 +21,7 @@ jobs:
     container:
       # main/idf_component.yml requires idf >= 6.1
       image: espressif/idf:v6.1
+
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -52,7 +53,7 @@ jobs:
           idf.py build
           # One image that can be flashed at offset 0x0. idf.py runs merge-bin
           # from inside build/, so the output path is relative to build/.
-          idf.py merge-bin -o airplay-esp32s3-n16r8-merged.bin
+          idf.py merge-bin -o airplay-esp32-n16r8-merged.bin
 
       - name: Collect artifacts
         shell: bash
@@ -62,7 +63,10 @@ jobs:
           cp build/airplay-esp32-n16r8-merged.bin "dist/airplay2-esp32_${VER}_esp32s3_n16r8_merged.bin"
           # OTA image (flash through the web UI / OTA, keeps saved settings)
           cp "build/airplay-esp32_${VER}.bin" "dist/airplay2-esp32_${VER}_esp32s3_n16r8_app-ota.bin"
-          cp build/bootloader/bootloader.bin build/partition_table/partition-table.bin build/ota_data_initial.bin dist/
+          cp build/bootloader/bootloader.bin \
+             build/partition_table/partition-table.bin \
+             build/ota_data_initial.bin \
+             dist/
           cp build/flasher_args.json dist/
           (cd dist && sha256sum * > SHA256SUMS.txt)
           ls -l dist
@@ -80,4 +84,3 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: dist/*
-
