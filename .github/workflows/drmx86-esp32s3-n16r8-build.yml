@@ -47,12 +47,8 @@ jobs:
         run: |
           . "$IDF_PATH/export.sh"
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          # sdkconfig.defaults + sdkconfig.defaults.esp32s3 (16 MB flash, octal PSRAM,
-          # I2S BCK 9 / DIN 10 / LRCK 11) are picked up automatically.
           idf.py set-target esp32s3
           idf.py build
-          # One image that can be flashed at offset 0x0. idf.py runs merge-bin
-          # from inside build/, so the output path is relative to build/.
           idf.py merge-bin -o airplay-esp32-n16r8-merged.bin
 
       - name: Collect artifacts
@@ -61,7 +57,6 @@ jobs:
           mkdir -p dist
           VER="${{ steps.ver.outputs.version }}"
           cp build/airplay-esp32-n16r8-merged.bin "dist/airplay2-esp32_${VER}_esp32s3_n16r8_merged.bin"
-          # OTA image (flash through the web UI / OTA, keeps saved settings)
           cp "build/airplay-esp32_${VER}.bin" "dist/airplay2-esp32_${VER}_esp32s3_n16r8_app-ota.bin"
           cp build/bootloader/bootloader.bin \
              build/partition_table/partition-table.bin \
