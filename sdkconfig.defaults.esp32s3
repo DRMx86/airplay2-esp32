@@ -1,10 +1,35 @@
-# ESP32-S3 N16R8: 16 MB quad flash + 8 MB octal PSRAM
-CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
-CONFIG_ESPTOOLPY_FLASHSIZE="16MB"
-CONFIG_SPIRAM_MODE_OCT=y
-# CONFIG_SPIRAM_MODE_QUAD is not set
+# ESP32-S3 N8R2: 8 MB quad flash + 2 MB QUAD PSRAM (not octal)
+# A quad-PSRAM board booted with octal firmware fails PSRAM init, so the mode
+# below must match the module.
+CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y
+CONFIG_ESPTOOLPY_FLASHSIZE="8MB"
+CONFIG_SPIRAM_MODE_QUAD=y
+# CONFIG_SPIRAM_MODE_OCT is not set
 CONFIG_I2S_SCK_IO=-1
-# I2S pinout: BCK = GPIO 9, LRCK/WS = GPIO 11, DIN (data out) = GPIO 10
+# I2S pinout (same as the N16R8 branch): BCK = GPIO 9, LRCK/WS = GPIO 11, DIN (data out) = GPIO 10
+# With quad PSRAM GPIO 35, 36 and 37 are free for other uses.
 CONFIG_I2S_BCK_IO=9
 CONFIG_I2S_WS_IO=11
 CONFIG_I2S_DO_IO=10
+
+# ---- 2 MB PSRAM budget (see "PSRAM Memory Budget" in menuconfig) -------------
+# The 8 MB profile needs over 7 MB of PSRAM (6 MB shared stream store + 1 MiB
+# decoded-PCM FIFO + 128 KiB log history + stacks). These values keep the
+# large PSRAM blocks near 1.3 MiB in total and leave the rest for stacks,
+# Wi-Fi/lwIP spill-over and the AAC decoder.
+#
+# Compressed stream store, also the shared ALAC workspace. It is advertised to
+# the sender as its buffer size, so the sender preloads less.
+# Must hold the realtime staging ring plus both packet pools (about 640 KiB
+# with the values below).
+CONFIG_AIRPLAY_BUFFERED_STORE_KIB=768
+# Decoded PCM FIFO: 2^16 frames = 1.49 s at 44.1 kHz, 512 KiB (buffered audio
+# decodes only ~0.85 s ahead; realtime publishes just before each deadline).
+CONFIG_AIRPLAY_PCM_FIFO_FRAMES_LOG2=16
+# Realtime ALAC staging ring: 2^6 = 64 slots of 1024 frames = 1.49 s, 256 KiB.
+CONFIG_AIRPLAY_RT_STAGE_SLOTS_LOG2=6
+# Realtime ALAC packet pools (8 KiB per slot).
+CONFIG_AIRPLAY_RT_DATA_POOL_SLOTS=32
+CONFIG_AIRPLAY_RT_RTX_POOL_SLOTS=16
+# Web log history: 2^15 = 32 KiB instead of 128 KiB.
+CONFIG_AIRPLAY_LOG_HISTORY_LOG2=15

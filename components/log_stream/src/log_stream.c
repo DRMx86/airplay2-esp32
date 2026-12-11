@@ -55,6 +55,15 @@
 #define LS_BIT_WAKE 1u
 #define LS_BIT_DONE 2u
 
+/* History ring size (must be a power of two). ls_core.h keeps the 128 KiB
+ * default so it still builds without ESP-IDF; menuconfig can lower it
+ * ("PSRAM Memory Budget", 32 KiB on N8R2). */
+#ifdef CONFIG_AIRPLAY_LOG_HISTORY_LOG2
+#define LS_HISTORY_BYTES (1u << CONFIG_AIRPLAY_LOG_HISTORY_LOG2)
+#else
+#define LS_HISTORY_BYTES LS_HISTORY_SIZE
+#endif
+
 static const char *TAG = "log_stream";
 
 typedef struct {
@@ -157,7 +166,7 @@ esp_err_t log_stream_init(void)
     if (s_capturing) {
         return ESP_OK;
     }
-    uint8_t *hist = heap_caps_malloc(LS_HISTORY_SIZE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    uint8_t *hist = heap_caps_malloc(LS_HISTORY_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     uint8_t *slots = heap_caps_malloc(LS_SLOTS * (LS_MAX_OUTPUT + 1),
                                       MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!hist || !slots) {
@@ -165,7 +174,7 @@ esp_err_t log_stream_init(void)
         heap_caps_free(slots);
         return ESP_ERR_NO_MEM;
     }
-    ls_ring_init(&s_ring, hist, LS_HISTORY_SIZE);
+    ls_ring_init(&s_ring, hist, LS_HISTORY_BYTES);
     s_slots = slots;
     s_capturing = true;
     s_prev = esp_log_set_vprintf(ls_vprintf);

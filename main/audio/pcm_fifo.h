@@ -39,10 +39,15 @@
  */
 
 #define PCM_FIFO_CHANNELS 2U
-/* 2^17 frames = 2.97 s at 44.1 kHz, 1 MiB of float in PSRAM: the same horizon
- * as the former RTP-addressed ring (realtime ALAC publishes up to its
- * latency). */
+/* Default 2^17 frames = 2.97 s at 44.1 kHz, 1 MiB of float in PSRAM: the same
+ * horizon as the former RTP-addressed ring (realtime ALAC publishes up to its
+ * latency). menuconfig "PSRAM Memory Budget" can lower it to 2^16 (512 KiB)
+ * for 2 MB PSRAM boards. */
+#ifdef CONFIG_AIRPLAY_PCM_FIFO_FRAMES_LOG2
+#define PCM_FIFO_FRAMES (1U << CONFIG_AIRPLAY_PCM_FIFO_FRAMES_LOG2)
+#else
 #define PCM_FIFO_FRAMES (1U << 17)
+#endif
 
 /* One stored sample. Silence (gaps, frames outside the window) is 0.0f,
  * i.e. all-zero bytes. */

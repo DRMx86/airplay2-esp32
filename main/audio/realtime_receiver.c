@@ -20,6 +20,7 @@
 #include "network/socket_utils.h"
 #include "network/ptp_clock.h"
 #include "airplay_log.h"
+#include "sdkconfig.h"
 
 #define RT_PACKET_MAX             8192U
 #define RT_PCM_CAPACITY_FRAMES    1024U
@@ -38,8 +39,18 @@
 #define RT_RESEND_PRIORITY        6
 #define RT_TASK_CORE              0
 
+/* Packet pools live in the shared codec workspace (8 KiB per slot). Sizes:
+ * menuconfig "PSRAM Memory Budget" (defaults 64 / 32; 32 / 16 on N8R2). */
+#ifdef CONFIG_AIRPLAY_RT_DATA_POOL_SLOTS
+#define RT_DATA_POOL_SLOTS        ((uint32_t)CONFIG_AIRPLAY_RT_DATA_POOL_SLOTS)
+#else
 #define RT_DATA_POOL_SLOTS        64U
+#endif
+#ifdef CONFIG_AIRPLAY_RT_RTX_POOL_SLOTS
+#define RT_RTX_POOL_SLOTS         ((uint32_t)CONFIG_AIRPLAY_RT_RTX_POOL_SLOTS)
+#else
 #define RT_RTX_POOL_SLOTS         32U
+#endif
 #define RT_WORK_QUEUE_SLOTS       96U
 #define RT_RESEND_EVENT_SLOTS     512U
 #define RT_SEEN_SLOTS             1024U

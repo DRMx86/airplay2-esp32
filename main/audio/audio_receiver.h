@@ -6,13 +6,21 @@
 
 #include "esp_err.h"
 
+#include "sdkconfig.h"
+
 /* Raw AirPlay-2 buffered TCP FIFO. The receiver stores bytes exactly in TCP
- * order; framing and FLUSH interpretation belong to the sequential consumer. */
+ * order; framing and FLUSH interpretation belong to the sequential consumer.
+ * Size: menuconfig "PSRAM Memory Budget" (default 6 MiB; 768 KiB on N8R2). */
+#ifdef CONFIG_AIRPLAY_BUFFERED_STORE_KIB
+#define AP2_BUFFERED_AUDIO_BUFFER_REQUEST_BYTES \
+  ((unsigned)CONFIG_AIRPLAY_BUFFERED_STORE_KIB * 1024U)
+#else
 #define AP2_BUFFERED_AUDIO_BUFFER_REQUEST_BYTES (6U * 1024U * 1024U)
+#endif
 
 /* AirPlay type-103 capacity advertised to the sender. Keep this equal to the
- * physical 6 MiB raw FIFO so normal TCP backpressure bounds sender preload. */
-#define AP2_BUFFERED_AUDIO_ADVERTISED_BYTES (6U * 1024U * 1024U)
+ * physical raw FIFO so normal TCP backpressure bounds sender preload. */
+#define AP2_BUFFERED_AUDIO_ADVERTISED_BYTES AP2_BUFFERED_AUDIO_BUFFER_REQUEST_BYTES
 
 /* AirPlay 2 audio receiver: buffered AAC/ALAC plus realtime ALAC. */
 typedef struct {

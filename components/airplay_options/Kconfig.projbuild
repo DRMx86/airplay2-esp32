@@ -390,3 +390,62 @@ menu "RGB Audio/VU LED"
             bool "Steady dim green"
     endchoice
 endmenu
+
+menu "PSRAM Memory Budget"
+    comment "Defaults are the 8 MB PSRAM profile. Lower them for a 2 MB PSRAM board (N8R2)"
+
+    config AIRPLAY_BUFFERED_STORE_KIB
+        int "Compressed stream store / shared ALAC workspace (KiB)"
+        default 6144
+        range 640 8192
+        help
+            One PSRAM block, allocated first at start-up. Buffered AAC/ALAC
+            (type 103) uses all of it as the raw TCP FIFO; realtime ALAC
+            (type 96) reuses its beginning for the staging ring and packet
+            pools, so it must hold both: staging ring + (data pool + RTX pool)
+            x 8196 bytes. If it is too small, audio start-up fails with
+            "shared codec workspace too small" in the log.
+            The same value is advertised to the sender as the buffer size, so
+            a smaller store means the sender preloads less audio (per MiB
+            roughly 30 s of AAC, 5-10 s of lossless).
+
+    config AIRPLAY_PCM_FIFO_FRAMES_LOG2
+        int "Decoded PCM FIFO size (log2 of stereo frames)"
+        default 17
+        range 16 17
+        help
+            17 = 131072 frames = 2.97 s at 44.1 kHz, 1 MiB of float.
+            16 = 65536 frames = 1.49 s, 512 KiB. Buffered streams decode only
+            about 0.85 s ahead of the playhead and realtime ALAC publishes
+            just before each deadline, so 16 is enough for normal playback.
+
+    config AIRPLAY_RT_STAGE_SLOTS_LOG2
+        int "Realtime ALAC staging ring (log2 of 1024-frame slots)"
+        default 7
+        range 6 7
+        help
+            7 = 128 slots = 2.97 s, 512 KiB. 6 = 64 slots = 1.49 s, 256 KiB.
+            The ring holds decoded realtime PCM from arrival until its
+            playout deadline, so it must cover the sender's realtime latency
+            plus the retransmission window. A realtime stream whose latency
+            exceeds this ring drops audio. Buffered (type 103) streams do not
+            use it.
+
+    config AIRPLAY_RT_DATA_POOL_SLOTS
+        int "Realtime ALAC data packet pool (slots of 8 KiB)"
+        default 64
+        range 16 128
+
+    config AIRPLAY_RT_RTX_POOL_SLOTS
+        int "Realtime ALAC retransmit packet pool (slots of 8 KiB)"
+        default 32
+        range 8 64
+
+    config AIRPLAY_LOG_HISTORY_LOG2
+        int "Web log history (log2 of bytes)"
+        default 17
+        range 12 17
+        help
+            Size of the log history kept in PSRAM for the web interface.
+            17 = 128 KiB, 15 = 32 KiB.
+endmenu

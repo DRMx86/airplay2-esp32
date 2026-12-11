@@ -14,7 +14,8 @@
 > [!NOTE]
 > **This is a fork** ([`DRMx86/airplay2-esp32`](https://github.com/DRMx86/airplay2-esp32))
 > of [Kristian8606/airplay-esp32](https://github.com/Kristian8606/airplay-esp32),
-> set up for the **ESP32-S3 N16R8** (16 MB flash, 8 MB PSRAM) with the I2S
+> set up for the **ESP32-S3 N8R2** (8 MB flash, **2 MB quad PSRAM**, with reduced
+> PSRAM buffers, see [N8R2 memory budget](#n8r2-memory-budget)) with the I2S
 > pinout **BCK = GPIO 9, DIN = GPIO 10, LRCK = GPIO 11**, and with a GitHub
 > Actions workflow that builds the firmware (see
 > [Prebuilt firmware (GitHub Actions)](#prebuilt-firmware-github-actions)).
@@ -129,7 +130,7 @@ configured under **AirPlay Receiver** in `idf.py menuconfig`.
 
 | Part | Notes |
 |---|---|
-| **ESP32-S3 board with 16 MB flash and 8 MB PSRAM** (**N16R8**), e.g. ESP32-S3-DevKitC-1 N16R8 | PSRAM is required: the stream buffer alone takes 6 MB. Boards without PSRAM (or with 2 MB) will not work. The N16R8 uses **octal** PSRAM, so GPIO 35, 36 and 37 are not available for other uses. An N8R8 also works if you set the flash size to 8 MB in `menuconfig`. |
+| **ESP32-S3 board with 8 MB flash and 2 MB PSRAM** (**N8R2**), e.g. an ESP32-S3-WROOM-1-N8R2 devkit | PSRAM is required. This branch shrinks the PSRAM buffers to fit 2 MB (see [N8R2 memory budget](#n8r2-memory-budget)); the stock firmware needs about 7 MB. The N8R2 uses **quad** PSRAM, so GPIO 35, 36 and 37 are free for other uses. **Do not flash this build on an N8R8 / N16R8 board** (octal PSRAM) or the N16R8 / N8R8 builds on this board: the PSRAM mode must match the module or PSRAM init fails at boot. |
 | **Audio output**, one of: | |
 | &nbsp;&nbsp;• an **I2S amplifier** such as **MAX98357A** | Simplest: digital in, speaker out, about 3 W. Good for a small kitchen or desk speaker. |
 | &nbsp;&nbsp;• an **I2S DAC** such as **PCM5102A** + **any analogue amplifier** | Any size: mini (PAM8403, 2 × 3 W), medium or powerful (TPA3110 / TPA3116, TDA7498…), one- or two-channel. |
@@ -235,17 +236,17 @@ from the I2S wires.
 
 ## Prebuilt firmware (GitHub Actions)
 
-The workflow [`.github/workflows/drmx86-esp32s3-n16r8-build.yml`](.github/workflows/drmx86-esp32s3-n16r8-build.yml)
-builds the firmware with ESP-IDF v6.1 for `esp32s3` (N16R8 settings) on every
+The workflow [`.github/workflows/drmx86-esp32s3-n8r2-build.yml`](.github/workflows/drmx86-esp32s3-n8r2-build.yml)
+builds the firmware with ESP-IDF v6.1 for `esp32s3` (N8R2 settings) on every
 push, pull request and tag `v*`, and can be started by hand from the
 **Actions** tab (**Run workflow**).
 
-Each run uploads an artifact `airplay2-esp32-<version>-esp32s3-n16r8`:
+Each run uploads an artifact `airplay2-esp32-<version>-esp32s3-n8r2`:
 
 | File | Use |
 |---|---|
-| `airplay2-esp32_<version>_esp32s3_n16r8_merged.bin` | complete image for a first flash at offset `0x0` (bootloader, partition table and app) |
-| `airplay2-esp32_<version>_esp32s3_n16r8_app-ota.bin` | app only, for **Firmware Update** in the web interface; keeps the saved Wi-Fi, name and EQ |
+| `airplay2-esp32_<version>_esp32s3_n8r2_merged.bin` | complete image for a first flash at offset `0x0` (bootloader, partition table and app) |
+| `airplay2-esp32_<version>_esp32s3_n8r2_app-ota.bin` | app only, for **Firmware Update** in the web interface; keeps the saved Wi-Fi, name and EQ |
 | `bootloader.bin`, `partition-table.bin`, `ota_data_initial.bin`, `flasher_args.json` | separate parts, if you flash them yourself |
 | `SHA256SUMS.txt` | checksums |
 
@@ -254,7 +255,7 @@ For a tag such as `v4.5.13` the files are also attached to the GitHub Release.
 First flash of the merged image (use `esptool` v4 or later):
 
 ```bash
-esptool.py --chip esp32s3 -p PORT write_flash 0x0 airplay2-esp32_<version>_esp32s3_n16r8_merged.bin
+esptool.py --chip esp32s3 -p PORT write_flash 0x0 airplay2-esp32_<version>_esp32s3_n8r2_merged.bin
 ```
 
 ## Build
@@ -480,10 +481,34 @@ leaves every speaker at the same moment.
 
 | | |
 |---|---|
-| Compressed stream buffer | 6 MB in PSRAM |
+| Compressed stream buffer | 768 KiB in PSRAM on this N8R2 build (6 MB on the 8 MB PSRAM builds) |
 | Decoded audio ahead of the output | ~850 ms |
 | Decode task stack | 20 KiB in PSRAM |
 | Firmware size | ~2.0 MB of a 3 MiB app partition (two partitions for OTA) |
+
+#### N8R2 memory budget
+
+The stock firmware allocates over 7 MB of PSRAM at start-up (6 MB shared stream
+store, 1 MiB decoded-PCM FIFO, 128 KiB web-log history), plus stacks, Wi-Fi /
+lwIP spill-over and the AAC decoder. A 2 MB PSRAM board cannot hold that, so this
+branch turns those sizes into options (`menuconfig` → **PSRAM Memory Budget**;
+the defaults are still the 8 MB profile) and sets smaller values in
+`sdkconfig.defaults.esp32s3`:
+
+| Option | 8 MB PSRAM default | This N8R2 build | What it costs |
+|---|---|---|---|
+| Compressed stream store (also the shared ALAC workspace) | 6144 KiB | **768 KiB** | The sender preloads less audio: roughly 30 s of AAC per MiB, only 5-10 s of lossless. The size is advertised to the sender, so TCP back-pressure keeps it consistent. Long AutoMix parking of compressed audio is reduced. |
+| Decoded PCM FIFO | 2^17 frames (1 MiB) | **2^16 frames (512 KiB)** | Nothing for normal playback: buffered streams decode ~0.85 s ahead and realtime ALAC publishes just before each deadline. |
+| Realtime ALAC staging ring | 128 slots (2.97 s) | **64 slots (1.49 s)** | Realtime (type 96) streams whose latency is above ~1.4 s would drop audio. Buffered AAC / ALAC (type 103, e.g. the Music app) is not affected. |
+| Realtime ALAC packet pools (data + retransmit) | 64 + 32 slots | **32 + 16 slots** | Less burst headroom for realtime packets. |
+| Web log history | 2^17 B (128 KiB) | **2^15 B (32 KiB)** | A shorter log history in the web interface. |
+
+The five large blocks add up to about 1.28 MiB, which leaves roughly 0.7 MiB for
+everything else. That split is an estimate from the source; **check it on the
+board**: the firmware logs `MEM ... psramFree=… psramLargest=… psramMin=…` lines
+(serial console or the web log). If `psramMin` gets close to zero, lower the stream store first (it
+must stay above about 640 KiB for realtime ALAC, otherwise start-up logs
+`shared codec workspace too small`); if you have headroom, raise it.
 
 | Core 0 | Core 1 |
 |---|---|

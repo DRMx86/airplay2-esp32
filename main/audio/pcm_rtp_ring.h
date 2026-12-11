@@ -5,12 +5,14 @@
 #include <stdint.h>
 
 #include "esp_err.h"
+#include "sdkconfig.h"
 
 /*
  * Direct RTP-addressed PCM store.
  *
  * Final playout: 128 slots x 1024 stereo frames = 2.97 s @ 44.1 kHz.
- * Caller-backed ALAC staging: 128 slots x 1024 frames = 2.97 s.
+ * Caller-backed ALAC staging: 128 slots x 1024 frames = 2.97 s by default
+ * (menuconfig "PSRAM Memory Budget" can halve it to 64 slots for 2 MB PSRAM).
  * A slot is keyed by absolute RTP page base (rtp & ~1023). RTP itself is the
  * address: no sorting, no scan, no linked list, no binary search.
  *
@@ -20,7 +22,11 @@
  */
 
 #define PCM_RTP_SLOT_FRAMES 1024U
+#ifdef CONFIG_AIRPLAY_RT_STAGE_SLOTS_LOG2
+#define PCM_RTP_SLOT_COUNT  (1U << CONFIG_AIRPLAY_RT_STAGE_SLOTS_LOG2) /* caller-backed ALAC staging */
+#else
 #define PCM_RTP_SLOT_COUNT  128U /* caller-backed ALAC staging */
+#endif
 #define PCM_RTP_FINAL_SLOT_COUNT 128U
 #define PCM_RTP_RING_FRAMES (PCM_RTP_SLOT_FRAMES * PCM_RTP_SLOT_COUNT)
 #define PCM_RTP_FINAL_RING_FRAMES (PCM_RTP_SLOT_FRAMES * PCM_RTP_FINAL_SLOT_COUNT)
