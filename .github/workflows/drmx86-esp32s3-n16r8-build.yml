@@ -52,7 +52,7 @@ jobs:
           idf.py build
           # One image that can be flashed at offset 0x0. idf.py runs merge-bin
           # from inside build/, so the output path is relative to build/.
-          idf.py merge-bin -o airplay-esp32-n16r8-merged.bin
+          idf.py merge-bin -o airplay-esp32s3-n16r8-merged.bin
 
       - name: Collect artifacts
         shell: bash
