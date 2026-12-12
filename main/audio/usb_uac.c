@@ -53,7 +53,7 @@ static SemaphoreHandle_t s_ctrl_lock; /* one control transfer at a time */
 static volatile bool s_connect_pending, s_disconnect_pending;
 static volatile uint8_t s_pending_addr;
 
-static volatile uint32_t s_xfer_err, s_pkt_err;
+static volatile uint32_t s_xfer_err, s_pkt_err, s_starved;
 
 bool usb_uac_streaming(void) { return s_streaming; }
 uint32_t usb_uac_subslot(void) { return s_out_subslot; }
@@ -150,9 +150,10 @@ static bool find_speaker_altsetting(const usb_config_desc_t *cfg) {
       const bool is_out = !(ep_addr & 0x80);
       const bool is_iso = (ep_attr & 0x03) == 0x01;
       ESP_LOGI(TAG, "  AS iface=%d alt=%d: ch=%d bits=%d sub=%d ep=0x%02x "
-                    "iso=%d out=%d mps=%u",
+                    "iso=%d out=%d sync=%d(1=async,2=adaptive,3=sync) use=%d "
+                    "mps=%u",
                iface, alt, as_channels, as_bits, as_subslot, ep_addr, is_iso,
-               is_out, mps);
+               is_out, (ep_attr >> 2) & 0x03, (ep_attr >> 4) & 0x03, mps);
       if (is_iso && is_out && as_channels == 2 && as_subslot >= 2 &&
           as_subslot <= 4 &&
           mps >= USB_UAC_MIN_PKT_FRAMES * 2U * (unsigned)as_subslot) {
@@ -430,6 +431,7 @@ static void out_xfer_cb(usb_transfer_t *x) {
     if (x->isoc_packet_desc[j].status != USB_TRANSFER_STATUS_COMPLETED) s_pkt_err++;
   }
 
+  if (left == 0) s_starved++; /* no other transfer queued: the bus ran dry */
   s_cbs->done(idx, esp_timer_get_time(), left == 0);
   prepare_urb(x, idx);
   __atomic_add_fetch(&s_outstanding, 1, __ATOMIC_ACQ_REL);
@@ -639,6 +641,22 @@ static void usb_setup_task(void *arg) {
   (void)arg;
   int idle_ms = 0;
   while (true) {
+    if (s_streaming) {
+      static uint32_t last_x, last_p, last_s;
+      static int rep_ms;
+      rep_ms += 20;
+      if (rep_ms >= 5000) {
+        rep_ms = 0;
+        const uint32_t x = s_xfer_err, p = s_pkt_err, st = s_starved;
+        if (x != last_x || p != last_p || st != last_s) {
+          ESP_LOGW(TAG, "USB iso: transfer errors %u, packet errors %u, bus "
+                        "starved %u (+%u/+%u/+%u in 5 s)", (unsigned)x,
+                   (unsigned)p, (unsigned)st, (unsigned)(x - last_x),
+                   (unsigned)(p - last_p), (unsigned)(st - last_s));
+          last_x = x; last_p = p; last_s = st;
+        }
+      }
+    }
     if (!s_dev && !s_connect_pending && !s_disconnect_pending) {
       idle_ms += 20;
       if (idle_ms == 5000 || idle_ms == 15000 || idle_ms == 60000) {
