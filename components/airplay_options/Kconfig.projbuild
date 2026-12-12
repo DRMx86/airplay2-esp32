@@ -266,13 +266,22 @@ menu "PSRAM Buffer Sizes"
 
     config AIRPLAY_BUFFERED_STORE_KB
         int "Shared codec workspace / buffered raw FIFO (KiB)"
-        range 768 6144
+        range 384 6144
         default 6144
         help
             Raw AirPlay 2 buffered TCP FIFO. The same memory holds the
             realtime ALAC staging ring and packet pools, so it must be at
-            least their sum (about 810 KiB with the default staging ring and
-            the reduced pools; the receiver logs an error if too small).
+            least their sum (staging ring + packet pools; the receiver logs an error if too small).
+
+    config AIRPLAY_RT_STAGE_SLOTS_LOG2
+        int "Realtime ALAC staging ring, log2 of 1024-frame slots"
+        range 5 7
+        default 7
+        help
+            7 = 128 slots (2.97 s, 512 KiB), 6 = 64 slots (1.49 s, 256 KiB),
+            5 = 32 slots (0.74 s, 128 KiB). It must hold the sender's
+            latency plus retransmits; iPhones use about 0.25 s, some senders
+            2 s.
 
     config AIRPLAY_RT_DATA_POOL_SLOTS
         int "Realtime ALAC data packet pool slots (8 KiB each)"

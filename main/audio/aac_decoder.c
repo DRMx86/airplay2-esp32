@@ -74,7 +74,12 @@ static void make_adts(uint8_t *h, size_t payload_len, int sample_rate,
 static bool open_fdk_decoder(aac_decoder_t *d) {
   d->fdk = aacDecoder_Open(TT_MP4_ADTS, 1);
   if (!d->fdk) {
-    ESP_LOGE(TAG, "FDK aacDecoder_Open failed");
+    ESP_LOGE(TAG, "FDK aacDecoder_Open failed (free PSRAM %u KiB, largest %u KiB; "
+                  "internal %u KiB, largest %u KiB)",
+             (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024U),
+             (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) / 1024U),
+             (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024U),
+             (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) / 1024U));
     return false;
   }
   /* Keep DRC/channel mapping unchanged; the S32 limiter is an explicit

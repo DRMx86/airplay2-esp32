@@ -479,9 +479,9 @@ leaves every speaker at the same moment.
 
 | | |
 |---|---|
-| Compressed stream buffer | 896 KiB in PSRAM (shared with the ALAC staging ring and packet pools; 6 MB on the N16R8 branch) |
+| Compressed stream buffer | 512 KiB in PSRAM (shared with the ALAC staging ring (64 slots) and packet pools; 6 MB on the N16R8 branch) |
 | PCM FIFO | 512 KiB in PSRAM (1.5 s; 1 MiB on the N16R8 branch) |
-| Realtime ALAC packet pools | 24 + 12 slots (64 + 32 on the N16R8 branch): fewer packets can be buffered or re-requested on a lossy Wi-Fi |
+| Realtime ALAC packet pools | 16 + 8 slots (64 + 32 on the N16R8 branch): fewer packets can be buffered or re-requested on a lossy Wi-Fi |
 | Decoded audio ahead of the output | ~850 ms |
 | Decode task stack | 20 KiB in PSRAM |
 | Firmware size | ~2.0 MB of a 3 MiB app partition; the partition table fits the 8 MB flash (two partitions for OTA) |

@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #include "esp_err.h"
+#include "sdkconfig.h"
 
 /*
  * Direct RTP-addressed PCM store.
@@ -20,7 +21,8 @@
  */
 
 #define PCM_RTP_SLOT_FRAMES 1024U
-#define PCM_RTP_SLOT_COUNT  128U /* caller-backed ALAC staging */
+/* caller-backed ALAC staging; a power of two (CONFIG_AIRPLAY_RT_STAGE_SLOTS_LOG2) */
+#define PCM_RTP_SLOT_COUNT  (1U << CONFIG_AIRPLAY_RT_STAGE_SLOTS_LOG2)
 #define PCM_RTP_FINAL_SLOT_COUNT 128U
 #define PCM_RTP_RING_FRAMES (PCM_RTP_SLOT_FRAMES * PCM_RTP_SLOT_COUNT)
 #define PCM_RTP_FINAL_RING_FRAMES (PCM_RTP_SLOT_FRAMES * PCM_RTP_FINAL_SLOT_COUNT)
