@@ -2,7 +2,7 @@
 
 The one WS2812 RGB LED of both firmwares: the AirPlay state (standby,
 connected or paused, playing) and, while a speaker plays, a level meter of
-the audio it sends to I2S. An ESP-IDF component under the **Apache License
+the audio it sends to output. An ESP-IDF component under the **Apache License
 2.0** ([`LICENSE`](LICENSE), [`NOTICE`](NOTICE)).
 
 - `include/led.h`: `led_init()` once at start-up, `led_audio_feed()` from

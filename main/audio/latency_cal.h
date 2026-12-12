@@ -2,9 +2,9 @@
 /*
  * Wired output-latency measurement (ADC loopback).
  *
- * The ESP plays a short known chirp through I2S and records what comes back
+ * The ESP plays a short known chirp through output and records what comes back
  * from the DAC/DSP line output on one ADC1 pin. Emission times come from the
- * I2S DMA completion timestamps (the same reference the sync servo uses), the
+ * output DMA completion timestamps (the same reference the sync servo uses), the
  * arrival times from the ADC stream, both on esp_timer. No PTP, no iPhone.
  *
  * Nothing here runs unless the user presses "Measure" in the web UI.
@@ -40,7 +40,7 @@ void latency_cal_fill_burst(int16_t *stereo, uint32_t frames,
  *  samples/n        raw ADC values (one channel, in order)
  *  cb_count/cb_t    for each ADC DMA frame: total conversions so far and the
  *                   esp_timer time (us) when that frame completed
- *  emit_us          esp_timer time (us) when each chirp started at the I2S pin
+ *  emit_us          esp_timer time (us) when each chirp started at the DAC
  *                   reference (same reference as the sync servo). */
 void latency_cal_analyze(const uint16_t *samples, uint32_t n,
                          const uint32_t *cb_count, const int64_t *cb_t,

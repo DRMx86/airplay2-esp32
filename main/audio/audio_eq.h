@@ -136,7 +136,7 @@ void audio_eq_prepare(int sample_rate);
 void audio_eq_reset_state(void);
 
 /* The physical output that drives the tweeter (0 = left, 1 = right), or -1
- * when the outputs are not bi-amped. Audio written to I2S past
+ * when the outputs are not bi-amped. Audio written to output past
  * audio_eq_process() (the wired latency test's bursts) must keep this
  * output silent. */
 int audio_eq_tweeter_output(void);

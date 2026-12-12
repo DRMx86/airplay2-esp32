@@ -78,7 +78,7 @@ menu "AirPlay Receiver"
                 No task is created if all GPIOs are -1.
 
                 Use free GPIOs exposed by your board. Avoid flash/PSRAM,
-                I2S, console, amplifier and LED pins. Strapping pins may
+                USB (GPIO19/20), console, amplifier and LED pins. Strapping pins may
                 change the boot mode if their button is held during reset.
 
         if AIRPLAY_HARDWARE_BUTTONS
@@ -188,15 +188,15 @@ menu "AirPlay Logs and Diagnostics"
             always logged.
 
     config AIRPLAY_LOG_AUDIO_EVENTS
-        bool "Log every audible audio event (I2S stop/start, silence, mutes)"
+        bool "Log every audible audio event (output stop/start, silence, mutes)"
         default n
         help
             Prints one "AUDIO EVT" line, with its time since boot, for each
-            event that can be heard as a click, pop or gap: the I2S clocks
-            stopping (with the reason) and starting again, a whole DMA block
+            event that can be heard as a click, pop or gap: the output
+            stopping (with the reason) and starting again, a whole block
             played as silence, a hole in a block filled with silence, an AAC
             block muted or lost, an ALAC block played as silence, and every
-            I2S clock retune. The playout task only posts numbers; the
+            output rate retune. The playout task only posts numbers; the
             low-priority status task prints them. Events are rare, so the
             cost is negligible. Turn off once the click source is found.
 
@@ -253,50 +253,57 @@ menu "AirPlay Logs and Diagnostics"
         default n
 endmenu
 
-menu "I2S Playout"
-    config I2S_SCK_IO
-        int "I2S MCLK GPIO (-1 = not used)"
-        default -1
+menu "USB DAC Output"
+    config AIRPLAY_USB_TASK_CORE
+        int "Core for the USB host tasks"
+        default 1
+        range 0 1
         help
-            MCLK output for DACs that need a master clock. -1 leaves it
-            unconnected (PCM5102A and most DACs make their own clock from
-            BCLK). The suggested pin, when a DAC needs it, is GPIO 2.
-    config I2S_BCK_IO
-        int "I2S BCLK GPIO"
-        default 9
-    config I2S_WS_IO
-        int "I2S LRCK/WS GPIO"
-        default 11
-    config I2S_DO_IO
-        int "I2S DATA OUT GPIO"
-        default 10
+            The USB host interrupt and the tasks that feed the DAC's
+            isochronous transfers run on this core. Core 1 also runs the
+            playout task and is the quieter one; core 0 carries Wi-Fi and the
+            RTSP server. A 1 ms USB packet that is late is an audible glitch,
+            so keep this away from the busy core unless you have a reason.
 
-    config AIRPLAY_I2S_KEEP_RUNNING
-        bool "Keep I2S running (zeros) on pause, seek and track change"
+    config AIRPLAY_USB_VBUS_EN_GPIO
+        int "USB host VBUS enable GPIO (-1 = none)"
+        default -1
+        range -1 48
+        help
+            GPIO driven HIGH at start-up to switch 5 V onto the native USB
+            port's VBUS (a load switch, say). Leave at -1 when the board
+            already supplies 5 V there or the dongle is powered through a
+            powered OTG adapter or hub. The dongle needs 5 V on VBUS to
+            start. Avoid GPIO 19/20 (the USB data lines), flash/PSRAM and
+            the console pins.
+
+    config AIRPLAY_USB_KEEP_RUNNING
+        bool "Keep the USB stream running (zeros) on pause, seek and track change"
         default y
         help
-            On pause, FLUSH, seek and next/previous track the audio already
-            queued fades out (~60 ms), the I2S clocks keep running and the DAC
-            gets digital silence (zeros) until playback resumes; the next
-            start is aligned on the running clocks. Most DACs like this best:
-            no lost lock, no relock pop. Every start after a stop fades in
+            On pause, FLUSH, seek and next/previous track the audio still
+            queued fades out (up to ~60 ms), the USB stream keeps running and
+            the DAC gets digital silence (zeros) until playback resumes; the
+            next start is aligned on the running stream. Most DACs like this
+            best: no mute/unmute pop. Every start after a stop fades in
             (~87 ms) in both modes; a running stream (gapless, AutoMix) is
             never faded.
-            I2S is still stopped at a session end, a codec change and after a
-            DMA fault.
-            Turn it off if your DAC pops or clicks with it, or needs the
-            clocks to stop to go to standby: then I2S stops on every pause.
+            The output is still stopped at a session end, a codec change and
+            after a queue underrun.
+            Turn it off if your DAC pops with it: then the queue is dropped on
+            every pause (the USB stream itself never stops, it carries zeros).
 
     config AIRPLAY_OUTPUT_LATENCY_US
         int "Default output latency after the ESP (microseconds)"
         default 0
         range -100000 150000
         help
-            Delay added by the hardware after the ESP I2S output (DAC digital
+            Delay added by the hardware after the USB bus (the DAC's own buffer, digital
             filter, DSP, digital-input amplifier). The ESP plays this much
             earlier so the sound leaves the speaker on time in multiroom.
-            Typical: PCM5102A ~450, DSP with a linear-phase FIR = half its
-            length (1024 taps @48 kHz ~10700). The web UI can override it and
+            A USB DAC buffers a few ms of audio itself: measure it
+            (below) rather than guess. A DSP with a linear-phase FIR adds half
+            its length (1024 taps @48 kHz ~10700). The web UI can override it and
             the wired measurement saves the real value; this is only the
             default when nothing has been saved.
 
@@ -331,7 +338,7 @@ menu "RGB Audio/VU LED"
         default y
         help
             One WS2812 RGB LED shows the AirPlay state and, while playing, a
-            level meter of the audio sent to I2S (components/led). Disable it
+            level meter of the audio sent to the DAC (components/led). Disable it
             to remove the LED and its work from the audio path.
 
     config RGB_AUDIO_LED_GPIO

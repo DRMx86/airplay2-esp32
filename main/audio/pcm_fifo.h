@@ -14,7 +14,7 @@
  * PCM in play order, as float (1.0 = full scale; see audio_out_sample.h).
  *
  * The FIFO holds the RTP window [head, tail). Writers (buffered AAC decoder,
- * realtime ALAC stage) append at tail; the I2S playout task reads a block at
+ * realtime ALAC stage) append at tail; the USB playout task reads a block at
  * the RTP it needs. A read is a plain copy of at most two contiguous pieces:
  * there are no per-page tags, seqlocks or validity bitmaps.
  *

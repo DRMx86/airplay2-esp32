@@ -19,7 +19,7 @@ extern "C" {
  * the LED cannot be set up, it does nothing and later calls do nothing. */
 void led_init(void);
 
-/* The final audio just handed to I2S: stereo_frames frames of two 32-bit
+/* The final audio just handed to output: stereo_frames frames of two 32-bit
  * slots (left, right), the sample in the top 16 bits. Called from the audio
  * output task; returns at once. */
 void led_audio_feed(const int32_t *pcm, size_t stereo_frames);

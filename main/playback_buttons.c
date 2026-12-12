@@ -38,8 +38,9 @@ static playback_button_t buttons[] = {
 };
 
 static const char *gpio_conflict(int pin) {
-  if (pin == CONFIG_I2S_SCK_IO || pin == CONFIG_I2S_BCK_IO ||
-      pin == CONFIG_I2S_WS_IO || pin == CONFIG_I2S_DO_IO) return "I2S";
+  if (pin == 19 || pin == 20) return "USB";
+  if (CONFIG_AIRPLAY_USB_VBUS_EN_GPIO >= 0 &&
+      pin == CONFIG_AIRPLAY_USB_VBUS_EN_GPIO) return "USB VBUS";
 #ifdef CONFIG_AIRPLAY_AMP_CONTROL
   if (pin == CONFIG_AIRPLAY_AMP_GPIO) return "amplifier";
 #endif

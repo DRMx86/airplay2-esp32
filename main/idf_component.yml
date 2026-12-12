@@ -1,6 +1,8 @@
 dependencies:
   idf: ">=6.1"
   espressif/mdns: "^1.14.1"
+  # USB host stack: part of ESP-IDF up to 5.x, a managed component from 6.0 on.
+  espressif/usb: "^1.6.1"
   espressif/libsodium: "^1.0.21"
   espressif/esp_audio_codec: "^2.5.0"
   espressif/led_strip: "^3.0.3"

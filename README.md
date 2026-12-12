@@ -14,13 +14,16 @@
 > [!NOTE]
 > **This is a fork** ([`DRMx86/airplay2-esp32`](https://github.com/DRMx86/airplay2-esp32))
 > of [Kristian8606/airplay-esp32](https://github.com/Kristian8606/airplay-esp32),
-> set up for the **ESP32-S3 N16R8** (16 MB flash, 8 MB PSRAM) with the I2S
-> pinout **BCK = GPIO 9, DIN = GPIO 10, LRCK = GPIO 11**, and with a GitHub
-> Actions workflow that builds the firmware (see
-> [Prebuilt firmware (GitHub Actions)](#prebuilt-firmware-github-actions)).
+> set up for the **ESP32-S3 N16R8** (16 MB flash, 8 MB PSRAM). **This branch
+> (`airplay-to-usb-uac-n16r8`) outputs to a USB DAC dongle** (USB Audio Class
+> 1.0 / 2.0) on the S3's native USB port instead of an I2S DAC; the I2S version
+> lives on the `n16r8-i2s-ci` branch. A GitHub Actions workflow builds the
+> firmware (see [Prebuilt firmware (GitHub Actions)](#prebuilt-firmware-github-actions)).
+> The USB host code is derived from the `webradio-to-USB-Audio` branch of
+> [DRMx86/AirPlay-to-USB-Audio](https://github.com/DRMx86/AirPlay-to-USB-Audio).
 
-**A wireless AirPlay 2 speaker built from a low-cost ESP32-S3 board, an I2S
-DAC or amplifier and the speaker of your choice.**
+**A wireless AirPlay 2 speaker built from a low-cost ESP32-S3 board, a USB
+DAC dongle and the speaker of your choice.**
 
 The board shows up next to your HomePods in the AirPlay menu of an iPhone,
 iPad, Mac or Apple TV. Play to it on its own or **group it with other
@@ -32,10 +35,10 @@ one for the office and a stereo pair for the living room.
   and other AirPlay 2 speakers.
 - 🎵 **High-quality stereo**: lossless **ALAC 48 kHz / 24-bit** and
   44.1 kHz / 16-bit, **AAC 44.1 / 48 kHz** decoded with Fraunhofer FDK at
-  32-bit output precision, followed by float DSP and 32-bit I2S output.
+  32-bit output precision, followed by float DSP and USB audio output (up to 32-bit, whatever the DAC offers).
 - 🏡 **Apple Home / HomeKit**: add the speaker to a room, see album artwork
   and track information, and control playback and volume from the Home app.
-- 🔀 **Follows the source**: the I2S output switches between 44.1 and 48 kHz
+- 🔀 **Follows the source**: the USB DAC is switched between 44.1 and 48 kHz
   with the stream, so nothing is resampled.
 - 🎛️ **Web interface**: 2 × 24-band parametric EQ / active crossover,
   loudness, stereo / mono / left / right routing, output latency with a wired
@@ -71,11 +74,11 @@ Click an image to open it full size.
   <tr>
     <td align="center" width="50%">
       <a href="images/wiring-max98357a.png"><img src="images/wiring-max98357a.png" alt="ESP32-S3 + MAX98357A I2S amplifier + speaker" width="100%"></a>
-      <br><sub><b>Simplest build:</b> ESP32-S3 + MAX98357A I2S amplifier + one speaker</sub>
+      <br><sub><b>I2S build (branch <code>n16r8-i2s-ci</code>):</b> ESP32-S3 + MAX98357A I2S amplifier + one speaker</sub>
     </td>
     <td align="center" width="50%">
       <a href="images/wiring-pcm5102a-2way.jpg"><img src="images/wiring-pcm5102a-2way.jpg" alt="ESP32-S3 + PCM5102A DAC + 2-channel amplifier, woofer and tweeter" width="100%"></a>
-      <br><sub><b>Active 2-way build:</b> ESP32-S3 + PCM5102A DAC + 2-channel amplifier, woofer + tweeter</sub>
+      <br><sub><b>Active 2-way build (I2S branch):</b> ESP32-S3 + PCM5102A DAC + 2-channel amplifier, woofer + tweeter</sub>
     </td>
   </tr>
 </table>
@@ -119,7 +122,7 @@ configured under **AirPlay Receiver** in `idf.py menuconfig`.
      ESP32          ESP32          ESP32         HomePod
     Kitchen        Office      Living room L    (any other
        │              │        Living room R    AirPlay 2
-  I2S amplifier   DAC + amp      (two boards)    speaker)
+  USB DAC dongle  USB DAC + amp  (two boards)    speaker)
        │              │              │
     speaker      woofer +        speakers
                   tweeter
@@ -130,13 +133,12 @@ configured under **AirPlay Receiver** in `idf.py menuconfig`.
 | Part | Notes |
 |---|---|
 | **ESP32-S3 board with 16 MB flash and 8 MB PSRAM** (**N16R8**), e.g. ESP32-S3-DevKitC-1 N16R8 | PSRAM is required: the stream buffer alone takes 6 MB. Boards without PSRAM (or with 2 MB) will not work. The N16R8 uses **octal** PSRAM, so GPIO 35, 36 and 37 are not available for other uses. An N8R8 also works if you set the flash size to 8 MB in `menuconfig`. |
-| **Audio output**, one of: | |
-| &nbsp;&nbsp;• an **I2S amplifier** such as **MAX98357A** | Simplest: digital in, speaker out, about 3 W. Good for a small kitchen or desk speaker. |
-| &nbsp;&nbsp;• an **I2S DAC** such as **PCM5102A** + **any analogue amplifier** | Any size: mini (PAM8403, 2 × 3 W), medium or powerful (TPA3110 / TPA3116, TDA7498…), one- or two-channel. |
+| **Audio output**: a **USB DAC dongle** | Any USB Audio Class 1.0 or 2.0 DAC / headphone adapter / sound card with **stereo PCM output** that works at **full speed (12 Mbit/s)** and takes 44.1 and 48 kHz. The ESP32-S3 is the USB *host*, so it needs a USB-C OTG adapter (or an A-to-C cable) on the **native USB port** (GPIO 19/20), and **5 V on VBUS** for the dongle (see [Assembly and wiring](#assembly-and-wiring)). High-speed-only UAC 2.0 devices do not work. |
+| **Analogue amplifier**, if the DAC has no amplifier | Any size: mini (PAM8403, 2 × 3 W), medium or powerful (TPA3110 / TPA3116, TDA7498…), one- or two-channel. A dongle with a headphone output can also drive powered speakers directly. |
 | **Speaker(s)**, 4–8 Ω | One full-range driver, a stereo pair, or a woofer + tweeter pair (see [Option B](#option-b--dac--any-amplifier)). |
 | **Power supply** | 5 V USB (≥ 1 A) for the ESP32-S3; a separate supply for a larger amplifier (e.g. 12 V ≥ 2 A, as your amplifier requires). |
 | **Enclosure** | 3D-printed, wooden or an existing speaker box. |
-| Jumper wires or a small PCB | 5 wires for the I2S connection. |
+| USB-C OTG adapter / cable | For the dongle on the native USB port. Flashing and the log use the **other** (UART) port. |
 
 **Sender and network**
 
@@ -146,48 +148,37 @@ configured under **AirPlay Receiver** in `idf.py menuconfig`.
 
 ## Assembly and wiring
 
+### USB DAC dongle
+
+The ESP32-S3 DevKitC-1 has two USB-C ports:
+
+| Port | Use |
+|---|---|
+| **UART** (USB-to-serial bridge) | power, flashing and the log (`idf.py flash monitor`, console on UART0, GPIO 43/44) |
+| **USB** (native, GPIO 19 D−, GPIO 20 D+) | **the DAC dongle**: the ESP32-S3 is the USB host here |
+
+1. Plug the DAC into the native **USB** port through an OTG adapter.
+2. Make sure the dongle gets **5 V on VBUS**: a powered OTG adapter / hub, the
+   board's own OTG power option (see your board's schematic), or a load
+   switch driven by a GPIO (**USB DAC Output → VBUS enable GPIO** in
+   `menuconfig`, default −1 = none).
+3. Power the board from the **UART** port and open the log. When the dongle is
+   recognised you see `USB DAC: "<name>"` and
+   `USB DAC streaming at 44100 Hz`.
+
+The firmware picks the stereo PCM alt-setting with the most bits (up to 32,
+else 24, else 16), sets the sample rate on the DAC (UAC 2.0 clock source or
+UAC 1.0 endpoint) and pins the DAC's own volume at 0 dB: AirPlay volume is
+applied in the DSP chain. Plug and unplug at any time: with no DAC the audio is
+discarded at real-time speed so AirPlay keeps running.
+
 > [!NOTE]
-> The GPIOs below are the defaults of this fork and can be changed in
-> `menuconfig` (see [Installation](#installation)). The wiring pictures
-> `images/wiring-*.png|jpg` still show the original pins (BCK 5, LRCK 6,
-> DIN 4); **follow the tables**, not the pictures.
+> The S3's USB host is full-speed only, so a UAC 2.0 device that only works at
+> high speed is not supported, and 96 kHz and above are not offered by
+> AirPlay anyway. Flash and monitor through the **UART** port: while the USB
+> host is active the native port cannot be used for flashing or logging.
 
-### Option A — I2S amplifier (MAX98357A)
-
-<a href="images/wiring-max98357a.png"><img src="images/wiring-max98357a.png" alt="MAX98357A wiring" width="420" align="right"></a>
-
-| ESP32-S3 | MAX98357A |
-|---|---|
-| GPIO 9 | BCLK |
-| GPIO 11 | LRC (WS) |
-| GPIO 10 | DIN |
-| 5V | VIN |
-| GND | GND |
-
-- Speaker to **SPK+ / SPK−** (4–8 Ω).
-- Leave **SD** and **GAIN** unconnected (default: **(L+R)/2** mono output,
-  9 dB gain). One speaker then plays both channels of the music.
-- At full volume the amplifier draws up to ~1 A from 5 V: use a good USB
-  supply and short power wires.
-
-<br clear="right">
-
-### Option B — DAC + any amplifier
-
-<a href="images/wiring-pcm5102a-2way.jpg"><img src="images/wiring-pcm5102a-2way.jpg" alt="PCM5102A wiring with a 2-channel amplifier" width="420" align="right"></a>
-
-| ESP32-S3 | PCM5102A |
-|---|---|
-| GPIO 9 | BCK |
-| GPIO 11 | LCK (LRCK / WS) |
-| GPIO 10 | DIN |
-| 5V | VIN |
-| GND | GND |
-| — | SCK: not used (connect to GND, or close the module's SCK bridge) |
-
-On the common purple PCM5102A module check the solder jumpers on the back:
-**FLT = L, DEMP = L, XSMT = H** (otherwise the DAC stays muted), **FMT = L**
-(I2S).
+### Speaker wiring
 
 The DAC has a **left and a right output**. Use **Speaker wiring** and
 **This speaker plays** on the EQ page to route them.
@@ -217,12 +208,9 @@ The DAC has a **left and a right output**. Use **Speaker wiring** and
 > bass destroys a tweeter in seconds. The per-output **Mute** buttons on the
 > EQ page help while setting up.
 
-**Power:** the ESP32-S3 and the DAC run from USB 5 V; a larger amplifier gets
-its own supply (e.g. 12 V ≥ 2 A). Connect the grounds of the DAC and the
-amplifier (the signal ground), and keep the amplifier's power wires away
-from the I2S wires.
-
-<br clear="right">
+**Power:** the ESP32-S3 runs from USB 5 V (UART port) and the dongle from VBUS;
+a larger amplifier gets its own supply (e.g. 12 V ≥ 2 A). Connect the grounds of the DAC and the
+amplifier (the signal ground).
 
 ### Optional extras
 
@@ -235,26 +223,28 @@ from the I2S wires.
 
 ## Prebuilt firmware (GitHub Actions)
 
-The workflow [`.github/workflows/drmx86-esp32s3-n16r8-build.yml`](.github/workflows/drmx86-esp32s3-n16r8-build.yml)
-builds the firmware with ESP-IDF v6.1 for `esp32s3` (N16R8 settings) on every
-push, pull request and tag `v*`, and can be started by hand from the
-**Actions** tab (**Run workflow**).
+The workflow [`.github/workflows/drmx86-esp32s3-n16r8-usb-uac-build.yml`](.github/workflows/drmx86-esp32s3-n16r8-usb-uac-build.yml)
+builds the firmware with ESP-IDF v6.1 for `esp32s3` (N16R8 settings, USB DAC
+output) on every push to this branch and tag `usb-uac-v*`, and can be started
+by hand from the **Actions** tab (**Run workflow**).
 
-Each run uploads an artifact `airplay2-esp32-<version>-esp32s3-n16r8`:
+Each run uploads an artifact `airplay2-esp32-usb-uac-<version>-esp32s3-n16r8`:
 
 | File | Use |
 |---|---|
-| `airplay2-esp32_<version>_esp32s3_n16r8_merged.bin` | complete image for a first flash at offset `0x0` (bootloader, partition table and app) |
-| `airplay2-esp32_<version>_esp32s3_n16r8_app-ota.bin` | app only, for **Firmware Update** in the web interface; keeps the saved Wi-Fi, name and EQ |
+| `airplay2-esp32-usb-uac_<version>_esp32s3_n16r8_merged.bin` | complete image for a first flash at offset `0x0` (bootloader, partition table and app) |
+| `airplay2-esp32-usb-uac_<version>_esp32s3_n16r8_app-ota.bin` | app only, for **Firmware Update** in the web interface; keeps the saved Wi-Fi, name and EQ |
 | `bootloader.bin`, `partition-table.bin`, `ota_data_initial.bin`, `flasher_args.json` | separate parts, if you flash them yourself |
 | `SHA256SUMS.txt` | checksums |
 
-For a tag such as `v4.5.13` the files are also attached to the GitHub Release.
+For a tag such as `usb-uac-v4.5.13` the files are also attached to the GitHub
+Release.
 
-First flash of the merged image (use `esptool` v4 or later):
+First flash of the merged image (use `esptool` v4 or later) through the
+**UART** port:
 
 ```bash
-esptool.py --chip esp32s3 -p PORT write_flash 0x0 airplay2-esp32_<version>_esp32s3_n16r8_merged.bin
+esptool.py --chip esp32s3 -p PORT write_flash 0x0 airplay2-esp32-usb-uac_<version>_esp32s3_n16r8_merged.bin
 ```
 
 ## Build
@@ -313,21 +303,21 @@ idf.py menuconfig
 
 | Menu | What you can set |
 |---|---|
-| **I2S Playout** | BCLK / LRCK / DATA / MCLK GPIOs, default output latency of your DAC, wired latency measurement, web admin password |
+| **USB DAC Output** | core for the USB tasks, VBUS enable GPIO, keep-running on pause, default output latency of your DAC, wired latency measurement, web admin password |
 | **AirPlay Receiver** | setup Wi-Fi name and password, HomeKit pairing, artwork, speaker model, optional AAC limiter, hardware buttons |
 | **Amplifier Power Control** | amplifier enable GPIO, active level, power-off delay |
 | **RGB Audio/VU LED** | LED on/off, GPIO, brightness, modes |
 | **AirPlay Logs and Diagnostics** | log detail |
 
-The defaults work for the wiring above, so this step can be skipped.
+The defaults work for a self-powered dongle on the native USB port, so this step can be skipped.
 
 ### 4. Build and flash
 
-Connect the board over USB and run:
+Connect the board's **UART** port to your computer and run:
 
 ```bash
 idf.py build
-idf.py -p /dev/cu.usbmodem* flash monitor
+idf.py -p /dev/ttyUSB0 flash monitor
 ```
 
 On Windows the port is `COMx`, on Linux usually `/dev/ttyACM0`. Flashing
@@ -449,8 +439,8 @@ surround from an Apple TV see the sister project
 - **Format changes mid-stream.** Every audio packet carries its format in the
   RTP SSRC. The board switches codec, bit depth or rate per packet, without a
   new SETUP, and only after the packet has authenticated. A rate change
-  (44.1 ↔ 48 kHz) restarts I2S at the right moment with a short gap, and the
-  timeline stays continuous.
+  (44.1 ↔ 48 kHz) reprograms the DAC's sample rate at the right moment with a
+  short gap, and the timeline stays continuous.
 
 ### Signal path
 
@@ -464,15 +454,22 @@ surround from an Apple TV see the sister project
    Use **Test FDK PCM limiter (S32, lookahead compensated)** in `menuconfig`
    to toggle it. ALAC bypasses it.
 3. **DSP** in 32-bit float: source routing, EQ / crossover, loudness, volume.
-4. **I2S** with 32-bit samples in 32-bit slots at the stream's rate (44.1 or
-   48 kHz). Float PCM is converted to signed 32-bit with saturation before DMA.
+4. **USB audio** at the stream's rate (44.1 or 48 kHz). Float PCM is converted
+   to signed 32-bit with saturation, queued in 480-frame blocks and sent as one
+   isochronous packet per 1 ms USB frame, in the widest sample format the DAC
+   offers (32, 24 or 16-bit; narrower formats keep the most significant bits).
 
 ### Synchronisation
 
 Playback is scheduled from the sender's **PTP clock**: each packet carries
 an RTP timestamp, and the board plays every sample at the time the sender
-asked for. The I2S clock is fine-tuned live (fractional MCLK divider, no
-stops) to follow the sender, so grouped speakers stay together over hours.
+asked for. The output rate is fine-tuned live to follow the sender (the number
+of frames in each 1 ms USB packet varies, no stops), so grouped speakers stay
+together over hours. The time a block leaves the USB bus is reconstructed from
+the exact 1 ms USB frame clock, so the timing is not limited by the jitter of
+the USB transfer callbacks. A DAC that follows the packet rate (adaptive mode,
+most dongles) plays at the tuned rate; one locked to its own clock drops or
+repeats a sample now and then instead.
 The **output latency** of your DAC or DSP is taken into account, so the sound
 leaves every speaker at the same moment.
 
@@ -487,7 +484,7 @@ leaves every speaker at the same moment.
 
 | Core 0 | Core 1 |
 |---|---|
-| Wi-Fi, RTSP, PTP, AAC decode / EQ, realtime ALAC receive and decode | I2S playout, ordered ALAC staging / EQ, buffered stream reader |
+| Wi-Fi, RTSP, PTP, AAC decode / EQ, realtime ALAC receive and decode | USB playout (host + transfers), ordered ALAC staging / EQ, buffered stream reader |
 
 The FDK changes (32-bit output, hardware bit counting on the ESP32-S3,
 smaller buffers and the optional S32 limiter) are listed in
@@ -525,7 +522,7 @@ saved Wi-Fi and EQ) to see the new default.
 - **2.4 GHz Wi-Fi only** (ESP32-S3).
 - **The sender chooses the format.** Advertising ALAC 48 kHz / 24-bit does not
   mean every sender uses it; most Apple Music playback arrives as AAC.
-- A switch between 44.1 and 48 kHz has a short silence while I2S is
+- A switch between 44.1 and 48 kHz has a short silence while the DAC is
   reconfigured.
 - At the start of a session, or when the group's clock master changes (for
   example when a HomePod joins), synchronisation takes a few seconds up to
@@ -552,8 +549,8 @@ Useful lines in the serial log or at `http://<board-ip>/logs`:
 | `NOW PLAYING \| ALAC \| 44100 Hz \| 16-bit \| stereo L/R` | realtime ALAC (system audio, mirroring, many apps) |
 | `SETUP audioFormat=… -> …` | the format the sender chose for this stream |
 | `AUDIO FORMAT … -> …; SSRC …` | the sender changed the format mid-stream |
-| `I2S RATE 44100 -> 48000 Hz` | the output clock changed |
-| `audio_status: … sync=…ms … pcm=…ms` | every 2 s: offset from the sender's clock (should stay well under ±1 ms) and decoded audio waiting for I2S |
+| `USB RATE 44100 -> 48000 Hz` | the DAC's sample rate was changed |
+| `audio_status: … sync=…ms … pcm=…ms` | every 2 s: offset from the sender's clock (should stay well under ±1 ms) and decoded audio waiting for the output |
 
 For deeper debugging enable **AirPlay Logs and Diagnostics → Log every RTSP
 request and response** in `menuconfig` (verbose; turn it off afterwards).

@@ -52,7 +52,7 @@ static void print_firmware_banner(void) {
   ESP_LOGI(TAG, "BUILD: %s %s", __DATE__, __TIME__);
   ESP_LOGI(TAG, "IDF: %s", app ? app->idf_ver : "unknown");
   ESP_LOGI(TAG, "CORE PLAN: Core0=WiFi/RTSP/PTP + AAC decode/EQ + ALAC UDP/decrypt/decode");
-  ESP_LOGI(TAG, "CORE PLAN: Core1=I2S playout + ALAC ordered staging/EQ + AAC TCP reader");
+  ESP_LOGI(TAG, "CORE PLAN: Core1=USB playout + ALAC ordered staging/EQ + AAC TCP reader");
   ESP_LOGI(TAG, "============================================================");
 }
 

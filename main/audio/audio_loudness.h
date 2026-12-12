@@ -34,7 +34,7 @@
 #define AUDIO_LOUDNESS_HIGH_HZ 10500.0f
 #define AUDIO_LOUDNESS_HIGH_SLOPE 1.0f
 #define AUDIO_LOUDNESS_HIGH_DB_PER_DB 0.15f
-/* The filters run at the current I2S rate (switched per stream; then
+/* The filters run at the current output rate (switched per stream; then
  * audio_loudness_reset() rebuilds them). */
 #define AUDIO_LOUDNESS_SAMPLE_RATE ((float)audio_playout_get_rate())
 

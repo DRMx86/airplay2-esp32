@@ -25,7 +25,7 @@ typedef enum {
   DIAG_EVENT_TASK_STARTED,
   DIAG_EVENT_REALTIME_STOPPED,
   DIAG_EVENT_REALTIME_EPOCH,
-  DIAG_EVENT_I2S,
+  DIAG_EVENT_USB,
 } diag_event_kind_t;
 
 typedef struct {
@@ -81,9 +81,9 @@ static const char *task_name(uint16_t id) {
 #endif
 
 #if defined(CONFIG_AIRPLAY_DIAG_PLAYOUT) && CONFIG_AIRPLAY_DIAG_PLAYOUT
-void audio_diag_playout_i2s(uint32_t mclk_hz, uint32_t dma_desc,
-                            uint32_t dma_frames, uint32_t isr_iram_safe) {
-  diag_emit(DIAG_EVENT_I2S, 0U, mclk_hz, dma_desc, dma_frames, isr_iram_safe);
+void audio_diag_playout_usb(uint32_t rate_hz, uint32_t urbs,
+                            uint32_t packets_per_urb) {
+  diag_emit(DIAG_EVENT_USB, 0U, rate_hz, urbs, packets_per_urb, 0U);
 }
 #endif
 
@@ -104,10 +104,10 @@ static void log_event(const diag_event_t *ev) {
       break;
 #endif
 #if defined(CONFIG_AIRPLAY_DIAG_PLAYOUT) && CONFIG_AIRPLAY_DIAG_PLAYOUT
-    case DIAG_EVENT_I2S:
-      ESP_LOGI(TAG, "PLAYOUT I2S mclk=%luHz dma=%lux%lu ISR_IRAM=%lu",
+    case DIAG_EVENT_USB:
+      ESP_LOGI(TAG, "PLAYOUT USB rate=%luHz transfers=%lux%lu packets",
                (unsigned long)ev->a, (unsigned long)ev->b,
-               (unsigned long)ev->c, (unsigned long)ev->d);
+               (unsigned long)ev->c);
       break;
 #endif
     default:

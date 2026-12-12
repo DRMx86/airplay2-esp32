@@ -1,0 +1,687 @@
+#include "usb_uac.h"
+#include "sdkconfig.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "driver/gpio.h"
+#include "esp_check.h"
+#include "esp_intr_alloc.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+#include "usb/usb_host.h"
+
+#define TAG "usb_uac"
+
+#define USB_CORE     CONFIG_AIRPLAY_USB_TASK_CORE
+#define USB_LIB_PRIO 11 /* host library events: above the client */
+#define USB_CLI_PRIO 10 /* transfer callbacks: above the playout task (8) */
+#define USB_SETUP_PRIO 5
+
+#define NUM_URBS USB_UAC_NUM_URBS
+#define PKTS     USB_UAC_PKTS_PER_URB
+
+/* ── State ───────────────────────────────────────────────────────────────── */
+static const usb_uac_cbs_t *s_cbs;
+static usb_host_client_handle_t s_client;
+static usb_device_handle_t s_dev;
+static usb_transfer_t *s_urb[NUM_URBS];
+
+static volatile bool s_run;       /* iso transfers are being resubmitted */
+static volatile int s_outstanding;/* transfers currently owned by the host */
+static volatile bool s_streaming;
+
+/* Chosen streaming alt-setting and AudioControl topology. */
+static uint8_t s_out_iface, s_out_alt, s_out_ep, s_ac_iface, s_uac_ver;
+static uint16_t s_out_mps;
+static uint8_t s_out_subslot = 2;
+static uint8_t s_out_bits;
+static uint8_t s_clock_ids[4];
+static int s_clock_count;
+static uint8_t s_clock_id;
+static uint8_t s_fu_ids[8];
+static int s_fu_count;
+static uint8_t s_mixer_id;
+
+static SemaphoreHandle_t s_ctrl_sem;  /* control transfer completion */
+static SemaphoreHandle_t s_ctrl_lock; /* one control transfer at a time */
+
+static volatile bool s_connect_pending, s_disconnect_pending;
+static volatile uint8_t s_pending_addr;
+
+static volatile uint32_t s_xfer_err, s_pkt_err;
+
+bool usb_uac_streaming(void) { return s_streaming; }
+uint32_t usb_uac_subslot(void) { return s_out_subslot; }
+uint32_t usb_uac_max_pkt_frames(void) {
+  const uint32_t by_mps = s_out_mps / (2U * s_out_subslot);
+  return by_mps < USB_UAC_MAX_PKT_FRAMES ? by_mps : USB_UAC_MAX_PKT_FRAMES;
+}
+
+/* ── Optional VBUS enable ────────────────────────────────────────────────── */
+static void vbus_enable(void) {
+#if CONFIG_AIRPLAY_USB_VBUS_EN_GPIO >= 0
+  const gpio_config_t io = {
+      .pin_bit_mask = 1ULL << CONFIG_AIRPLAY_USB_VBUS_EN_GPIO,
+      .mode = GPIO_MODE_OUTPUT,
+  };
+  gpio_config(&io);
+  gpio_set_level(CONFIG_AIRPLAY_USB_VBUS_EN_GPIO, 1);
+  ESP_LOGI(TAG, "VBUS enable GPIO%d -> HIGH", CONFIG_AIRPLAY_USB_VBUS_EN_GPIO);
+#endif
+}
+
+/* ── Host library daemon ─────────────────────────────────────────────────── */
+static void usb_lib_task(void *arg) {
+  (void)arg;
+  while (true) {
+    uint32_t flags = 0;
+    usb_host_lib_handle_events(portMAX_DELAY, &flags);
+    if (flags & USB_HOST_LIB_EVENT_FLAGS_NO_CLIENTS) {
+      usb_host_device_free_all();
+    }
+  }
+}
+
+/* ── Descriptor parsing ──────────────────────────────────────────────────── */
+/* Walk the active configuration and pick the stereo PCM isochronous OUT
+ * alt-setting with the most bits that one 49-frame packet fits into. Also
+ * records the AudioControl topology (clocks, feature units, mixer). */
+static bool find_speaker_altsetting(const usb_config_desc_t *cfg) {
+  const uint8_t *p = (const uint8_t *)cfg;
+  const uint8_t *end = p + cfg->wTotalLength;
+  p += p[0];
+
+  int iface = -1, alt = -1;
+  bool cur_is_as = false, cur_is_ac = false;
+  int as_channels = 0, as_bits = 0, as_subslot = 0;
+  bool found = false;
+  s_ac_iface = 0;
+  s_uac_ver = 0;
+  s_clock_id = 0;
+  s_clock_count = 0;
+  s_fu_count = 0;
+  s_mixer_id = 0;
+
+  while (p + 2 <= end) {
+    const uint8_t len = p[0], type = p[1];
+    if (len < 2 || p + len > end) break;
+
+    if (type == 0x04) { /* INTERFACE */
+      iface = p[2];
+      alt = p[3];
+      const uint8_t cls = p[5], sub = p[6], proto = p[7];
+      cur_is_ac = (cls == 0x01 && sub == 0x01);
+      cur_is_as = (cls == 0x01 && sub == 0x02);
+      if (cur_is_ac) {
+        s_ac_iface = (uint8_t)iface;
+        s_uac_ver = (proto == 0x20) ? 2 : 1;
+      }
+      as_channels = as_bits = as_subslot = 0;
+    } else if (cur_is_ac && type == 0x24) { /* CS_INTERFACE, AudioControl */
+      if (p[2] == 0x02 && len >= 8) { /* INPUT_TERMINAL (UAC2) */
+        const uint16_t ttype = (uint16_t)(p[4] | (p[5] << 8));
+        if (ttype == 0x0101) s_clock_id = p[7]; /* USB streaming */
+      } else if (p[2] == 0x04 && len >= 5) {
+        s_mixer_id = p[3];
+      } else if (p[2] == 0x06 && len >= 4 && s_fu_count < 8) {
+        s_fu_ids[s_fu_count++] = p[3];
+      } else if (p[2] == 0x0a && len >= 4 &&
+                 s_clock_count < (int)sizeof(s_clock_ids)) {
+        s_clock_ids[s_clock_count++] = p[3]; /* CLOCK_SOURCE (UAC2) */
+      }
+    } else if (cur_is_as && type == 0x24) { /* CS_INTERFACE, AudioStreaming */
+      if (p[2] == 0x01) { /* AS_GENERAL */
+        if (s_uac_ver == 2 && len >= 11) as_channels = p[10];
+      } else if (p[2] == 0x02) { /* FORMAT_TYPE_I */
+        if (s_uac_ver == 2) {
+          if (len >= 6) { as_subslot = p[4]; as_bits = p[5]; }
+        } else if (len >= 7) {
+          as_channels = p[4]; as_subslot = p[5]; as_bits = p[6];
+        }
+      }
+    } else if (cur_is_as && type == 0x05) { /* ENDPOINT */
+      const uint8_t ep_addr = p[2], ep_attr = p[3];
+      const uint16_t mps = (uint16_t)(p[4] | (p[5] << 8));
+      const bool is_out = !(ep_addr & 0x80);
+      const bool is_iso = (ep_attr & 0x03) == 0x01;
+      ESP_LOGI(TAG, "  AS iface=%d alt=%d: ch=%d bits=%d sub=%d ep=0x%02x "
+                    "iso=%d out=%d mps=%u",
+               iface, alt, as_channels, as_bits, as_subslot, ep_addr, is_iso,
+               is_out, mps);
+      if (is_iso && is_out && as_channels == 2 && as_subslot >= 2 &&
+          as_subslot <= 4 &&
+          mps >= USB_UAC_MAX_PKT_FRAMES * 2U * (unsigned)as_subslot) {
+        const int bits = as_bits > 32 ? 32 : as_bits;
+        /* More bits win (the playout chain is 32-bit); on a tie the
+         * smaller slot, which uses less of the 12 Mbit/s bus. */
+        const bool better = !found || bits > s_out_bits ||
+                            (bits == s_out_bits && as_subslot < s_out_subslot);
+        if (better) {
+          s_out_iface = (uint8_t)iface;
+          s_out_alt = (uint8_t)alt;
+          s_out_ep = ep_addr;
+          s_out_mps = mps;
+          s_out_subslot = (uint8_t)as_subslot;
+          s_out_bits = (uint8_t)bits;
+          found = true;
+        }
+      }
+    }
+    p += len;
+  }
+  return found;
+}
+
+/* ── Control transfers ───────────────────────────────────────────────────── */
+static void ctrl_done_cb(usb_transfer_t *t) {
+  (void)t;
+  xSemaphoreGive(s_ctrl_sem);
+}
+
+/* Blocking EP0 transfer. Never call from the USB client task (it dispatches
+ * this transfer's completion). */
+static esp_err_t ctrl_xfer_locked(uint8_t reqtype, uint8_t req, uint16_t val,
+                                  uint16_t idx, uint8_t *data, uint16_t len) {
+  usb_transfer_t *x = NULL;
+  const uint16_t buflen = len ? len : 1;
+  if (usb_host_transfer_alloc(8 + buflen, 0, &x) != ESP_OK) return ESP_ERR_NO_MEM;
+  usb_setup_packet_t *s = (usb_setup_packet_t *)x->data_buffer;
+  s->bmRequestType = reqtype;
+  s->bRequest = req;
+  s->wValue = val;
+  s->wIndex = idx;
+  s->wLength = len;
+  if (data && len) memcpy(x->data_buffer + 8, data, len);
+  x->num_bytes = 8 + len;
+  x->device_handle = s_dev;
+  x->bEndpointAddress = 0;
+  x->callback = ctrl_done_cb;
+  x->context = NULL;
+  esp_err_t e = usb_host_transfer_submit_control(s_client, x);
+  if (e == ESP_OK) {
+    if (xSemaphoreTake(s_ctrl_sem, pdMS_TO_TICKS(2000)) != pdTRUE) {
+      e = ESP_ERR_TIMEOUT;
+    } else {
+      e = (x->status == USB_TRANSFER_STATUS_COMPLETED) ? ESP_OK : ESP_FAIL;
+      if (e == ESP_OK && (reqtype & 0x80) && data && len &&
+          x->actual_num_bytes > 8) {
+        const size_t got = (size_t)x->actual_num_bytes - 8;
+        memcpy(data, x->data_buffer + 8, got < len ? got : len);
+      }
+    }
+  }
+  usb_host_transfer_free(x);
+  return e;
+}
+
+static esp_err_t ctrl_xfer_sync(uint8_t reqtype, uint8_t req, uint16_t val,
+                                uint16_t idx, uint8_t *data, uint16_t len) {
+  if (!s_ctrl_lock || xSemaphoreTake(s_ctrl_lock, pdMS_TO_TICKS(3000)) != pdTRUE)
+    return ESP_ERR_TIMEOUT;
+  const esp_err_t e = s_dev ? ctrl_xfer_locked(reqtype, req, val, idx, data, len)
+                            : ESP_ERR_INVALID_STATE;
+  xSemaphoreGive(s_ctrl_lock);
+  return e;
+}
+
+/* UAC2: SET_CUR CS_SAM_FREQ_CONTROL on a Clock Source (4-byte rate). */
+static esp_err_t uac2_set_clock_hz(uint8_t clk_id, uint32_t hz) {
+  uint8_t d[4] = {(uint8_t)hz, (uint8_t)(hz >> 8), (uint8_t)(hz >> 16),
+                  (uint8_t)(hz >> 24)};
+  return ctrl_xfer_sync(0x21, 0x01, 0x0100,
+                        (uint16_t)((clk_id << 8) | s_ac_iface), d, 4);
+}
+
+/* UAC1: SAMPLING_FREQ_CONTROL on the streaming endpoint (3-byte rate); the
+ * endpoint exists only after the streaming alt is selected. */
+static esp_err_t uac1_set_ep_rate(uint8_t ep, uint32_t hz) {
+  uint8_t d[3] = {(uint8_t)hz, (uint8_t)(hz >> 8), (uint8_t)(hz >> 16)};
+  return ctrl_xfer_sync(0x22, 0x01, 0x0100, ep, d, 3);
+}
+
+static esp_err_t set_dac_rate(uint32_t hz) {
+  esp_err_t last = ESP_OK;
+  if (s_uac_ver == 2) {
+    for (int i = 0; i < s_clock_count; i++) {
+      last = uac2_set_clock_hz(s_clock_ids[i], hz);
+      ESP_LOGI(TAG, "UAC2 clock %u -> %u Hz: %s", s_clock_ids[i], (unsigned)hz,
+               esp_err_to_name(last));
+    }
+    if (s_clock_count == 0 && s_clock_id) {
+      last = uac2_set_clock_hz(s_clock_id, hz);
+    }
+  } else {
+    last = uac1_set_ep_rate(s_out_ep, hz);
+    ESP_LOGI(TAG, "UAC1 endpoint 0x%02x -> %u Hz: %s", s_out_ep, (unsigned)hz,
+             esp_err_to_name(last));
+  }
+  return last;
+}
+
+/* ── DAC volume: pinned at 0 dB, unmuted ─────────────────────────────────────
+ * AirPlay volume is applied in the playout's float chain, so the DAC's own
+ * volume is only set once to a fixed, known level and never moves. */
+static int16_t le16(const uint8_t *p) { return (int16_t)(uint16_t)(p[0] | (p[1] << 8)); }
+
+static esp_err_t fu_set_volume(uint8_t fu_id, uint8_t channel, int16_t q8) {
+  uint8_t d[2] = {(uint8_t)q8, (uint8_t)(q8 >> 8)};
+  return ctrl_xfer_sync(0x21, 0x01, (uint16_t)(0x0200 | channel),
+                        (uint16_t)((fu_id << 8) | s_ac_iface), d, 2);
+}
+
+static esp_err_t fu_set_mute(uint8_t fu_id, bool mute) {
+  uint8_t d = mute ? 1 : 0;
+  return ctrl_xfer_sync(0x21, 0x01, 0x0100,
+                        (uint16_t)((fu_id << 8) | s_ac_iface), &d, 1);
+}
+
+static esp_err_t fu_get_range(uint8_t fu_id, uint8_t channel, int16_t *mn,
+                              int16_t *mx, int16_t *rs) {
+  const uint16_t val = (uint16_t)(0x0200 | channel);
+  const uint16_t idx = (uint16_t)((fu_id << 8) | s_ac_iface);
+  if (s_uac_ver == 2) {
+    uint8_t d[8] = {0};
+    esp_err_t e = ctrl_xfer_sync(0xA1, 0x02, val, idx, d, sizeof(d));
+    if (e != ESP_OK) return e;
+    if (d[0] == 0 && d[1] == 0) return ESP_ERR_NOT_FOUND;
+    *mn = le16(d + 2);
+    *mx = le16(d + 4);
+    *rs = le16(d + 6);
+  } else {
+    static const uint8_t req[3] = {0x82, 0x83, 0x84}; /* GET_MIN/MAX/RES */
+    int16_t v[3];
+    for (int i = 0; i < 3; i++) {
+      uint8_t b[2] = {0, 0};
+      esp_err_t e = ctrl_xfer_sync(0xA1, req[i], val, idx, b, sizeof(b));
+      if (e != ESP_OK) return e;
+      v[i] = le16(b);
+    }
+    *mn = v[0]; *mx = v[1]; *rs = v[2];
+  }
+  if (*mx <= *mn) return ESP_ERR_NOT_SUPPORTED;
+  if (*rs <= 0) *rs = 1;
+  return ESP_OK;
+}
+
+static int16_t unity_value(int16_t mn, int16_t mx, int16_t rs) {
+  int v = mn + ((0 - mn + rs / 2) / rs) * rs; /* 0 dB snapped to the step */
+  if (v > mx) v = mx;
+  if (v < mn) v = mn;
+  return (int16_t)v;
+}
+
+static void pin_dac_volume(void) {
+  for (int i = 0; i < s_fu_count; i++) {
+    const uint8_t id = s_fu_ids[i];
+    int16_t mn = 0, mx = 0, rs = 0;
+    if (fu_get_range(id, 0, &mn, &mx, &rs) == ESP_OK) {
+      (void)fu_set_volume(id, 0, unity_value(mn, mx, rs));
+    } else if (fu_get_range(id, 1, &mn, &mx, &rs) == ESP_OK) {
+      (void)fu_set_volume(id, 1, unity_value(mn, mx, rs));
+      (void)fu_set_volume(id, 2, unity_value(mn, mx, rs));
+    }
+  }
+  for (int i = 0; i < s_fu_count; i++) (void)fu_set_mute(s_fu_ids[i], false);
+}
+
+static esp_err_t mixer_set_db(uint8_t mixer_id, uint8_t in_ch, uint8_t out_ch,
+                              int16_t db_q8) {
+  uint8_t d[2] = {(uint8_t)db_q8, (uint8_t)(db_q8 >> 8)};
+  return ctrl_xfer_sync(0x21, 0x01, (uint16_t)((in_ch << 8) | out_ch),
+                        (uint16_t)((mixer_id << 8) | s_ac_iface), d, 2);
+}
+
+/* ── Device name ─────────────────────────────────────────────────────────── */
+#define DAC_NAME_MAX 64
+static char s_dac_name[DAC_NAME_MAX];
+static portMUX_TYPE s_name_mux = portMUX_INITIALIZER_UNLOCKED;
+
+static size_t usb_str_to_utf8(const usb_str_desc_t *d, char *out, size_t cap) {
+  size_t o = 0;
+  if (cap == 0) return 0;
+  if (d && d->bLength >= 4) {
+    const uint8_t *raw = (const uint8_t *)d;
+    const size_t n = ((size_t)d->bLength - 2u) / 2u;
+    for (size_t i = 0; i < n; i++) {
+      uint16_t u;
+      memcpy(&u, raw + 2 + 2 * i, sizeof(u));
+      if (u < 0x20) continue;
+      if (u < 0x80) {
+        if (o + 1 >= cap) break;
+        out[o++] = (char)u;
+      } else if (u < 0x800) {
+        if (o + 2 >= cap) break;
+        out[o++] = (char)(0xC0 | (u >> 6));
+        out[o++] = (char)(0x80 | (u & 0x3F));
+      } else if (u >= 0xD800 && u <= 0xDFFF) {
+        if (o + 1 >= cap) break;
+        out[o++] = '?';
+      } else {
+        if (o + 3 >= cap) break;
+        out[o++] = (char)(0xE0 | (u >> 12));
+        out[o++] = (char)(0x80 | ((u >> 6) & 0x3F));
+        out[o++] = (char)(0x80 | (u & 0x3F));
+      }
+    }
+  }
+  while (o > 0 && out[o - 1] == ' ') o--;
+  out[o] = '\0';
+  return o;
+}
+
+static void set_dac_name(const char *name) {
+  portENTER_CRITICAL(&s_name_mux);
+  strlcpy(s_dac_name, name, sizeof(s_dac_name));
+  portEXIT_CRITICAL(&s_name_mux);
+}
+
+static void read_dac_name(void) {
+  char name[DAC_NAME_MAX] = "";
+  usb_device_info_t info;
+  if (usb_host_device_info(s_dev, &info) == ESP_OK) {
+    if (usb_str_to_utf8(info.str_desc_product, name, sizeof(name)) == 0)
+      usb_str_to_utf8(info.str_desc_manufacturer, name, sizeof(name));
+  }
+  if (name[0] == '\0') {
+    const usb_device_desc_t *dd = NULL;
+    if (usb_host_get_device_descriptor(s_dev, &dd) == ESP_OK && dd) {
+      snprintf(name, sizeof(name), "USB audio device (%04x:%04x)",
+               (unsigned)dd->idVendor, (unsigned)dd->idProduct);
+    }
+  }
+  set_dac_name(name);
+  ESP_LOGI(TAG, "USB DAC: \"%s\"", name);
+}
+
+void usb_uac_get_dac_name(char *buf, size_t cap) {
+  if (!buf || cap == 0) return;
+  portENTER_CRITICAL(&s_name_mux);
+  strlcpy(buf, s_dac_name, cap);
+  portEXIT_CRITICAL(&s_name_mux);
+}
+
+/* ── Isochronous OUT streaming ───────────────────────────────────────────── */
+static void prepare_urb(usb_transfer_t *x, unsigned idx) {
+  uint16_t bytes[PKTS];
+  s_cbs->fill(idx, x->data_buffer, bytes, PKTS);
+  int total = 0;
+  for (unsigned j = 0; j < PKTS; j++) {
+    x->isoc_packet_desc[j].num_bytes = bytes[j];
+    total += bytes[j];
+  }
+  x->num_bytes = total;
+}
+
+static void out_xfer_cb(usb_transfer_t *x) {
+  const unsigned idx = (unsigned)(uintptr_t)x->context;
+  const int left = __atomic_sub_fetch(&s_outstanding, 1, __ATOMIC_ACQ_REL);
+  if (!s_run) return; /* tearing down: do not touch the playout, do not resubmit */
+  if (x->status == USB_TRANSFER_STATUS_NO_DEVICE ||
+      x->status == USB_TRANSFER_STATUS_CANCELED) {
+    return; /* the disconnect event follows */
+  }
+  if (x->status != USB_TRANSFER_STATUS_COMPLETED) s_xfer_err++;
+  for (unsigned j = 0; j < PKTS; j++) {
+    if (x->isoc_packet_desc[j].status != USB_TRANSFER_STATUS_COMPLETED) s_pkt_err++;
+  }
+
+  s_cbs->done(idx, esp_timer_get_time(), left == 0);
+  prepare_urb(x, idx);
+  __atomic_add_fetch(&s_outstanding, 1, __ATOMIC_ACQ_REL);
+  const esp_err_t e = usb_host_transfer_submit(x);
+  if (e != ESP_OK) {
+    __atomic_sub_fetch(&s_outstanding, 1, __ATOMIC_ACQ_REL);
+    ESP_LOGW(TAG, "iso resubmit: %s", esp_err_to_name(e));
+  }
+}
+
+static esp_err_t start_urbs(void) {
+  const int alloc = (int)(USB_UAC_MAX_PKT_FRAMES * 2U * s_out_subslot * PKTS);
+  for (unsigned i = 0; i < NUM_URBS; i++) {
+    if (!s_urb[i]) {
+      ESP_RETURN_ON_ERROR(usb_host_transfer_alloc(alloc, PKTS, &s_urb[i]), TAG,
+                          "transfer_alloc");
+      s_urb[i]->device_handle = s_dev;
+      s_urb[i]->bEndpointAddress = s_out_ep;
+      s_urb[i]->callback = out_xfer_cb;
+      s_urb[i]->context = (void *)(uintptr_t)i;
+    }
+  }
+  s_run = true;
+  for (unsigned i = 0; i < NUM_URBS; i++) {
+    prepare_urb(s_urb[i], i);
+    __atomic_add_fetch(&s_outstanding, 1, __ATOMIC_ACQ_REL);
+    const esp_err_t e = usb_host_transfer_submit(s_urb[i]);
+    if (e != ESP_OK) {
+      __atomic_sub_fetch(&s_outstanding, 1, __ATOMIC_ACQ_REL);
+      s_run = false;
+      return e;
+    }
+  }
+  return ESP_OK;
+}
+
+/* Stop resubmitting and wait until the host has handed every transfer back. */
+static void stop_urbs(void) {
+  s_run = false;
+  for (int i = 0; i < 100 && __atomic_load_n(&s_outstanding, __ATOMIC_ACQUIRE) > 0;
+       i++) {
+    vTaskDelay(pdMS_TO_TICKS(5));
+  }
+  if (s_outstanding > 0) {
+    ESP_LOGW(TAG, "%d iso transfers still pending after stop", (int)s_outstanding);
+  }
+}
+
+static void free_urbs(void) {
+  for (unsigned i = 0; i < NUM_URBS; i++) {
+    if (s_urb[i]) {
+      usb_host_transfer_free(s_urb[i]);
+      s_urb[i] = NULL;
+    }
+  }
+}
+
+esp_err_t usb_uac_set_rate(uint32_t hz) {
+  if (!s_streaming) return ESP_ERR_INVALID_STATE;
+  stop_urbs();
+  /* Standard order for a rate change: alt 0, set the rate, select the alt. */
+  (void)ctrl_xfer_sync(0x01, 0x0b, 0, s_out_iface, NULL, 0);
+  esp_err_t re = ESP_OK;
+  if (s_uac_ver == 2) re = set_dac_rate(hz); /* clocks first */
+  (void)ctrl_xfer_sync(0x01, 0x0b, s_out_alt, s_out_iface, NULL, 0);
+  if (s_uac_ver == 1) re = set_dac_rate(hz); /* the endpoint exists again */
+  if (re != ESP_OK) {
+    ESP_LOGW(TAG, "DAC did not accept %u Hz (%s); continuing at its own rate",
+             (unsigned)hz, esp_err_to_name(re));
+  }
+  const esp_err_t e = start_urbs();
+  if (e != ESP_OK) ESP_LOGE(TAG, "restart after rate change failed: %s", esp_err_to_name(e));
+  return e;
+}
+
+/* ── Device setup / teardown ─────────────────────────────────────────────── */
+static void setup_device(uint8_t addr) {
+  if (usb_host_device_open(s_client, addr, &s_dev) != ESP_OK) {
+    ESP_LOGE(TAG, "device_open(addr=%u) failed", addr);
+    s_dev = NULL;
+    return;
+  }
+  const usb_config_desc_t *cfg = NULL;
+  if (usb_host_get_active_config_descriptor(s_dev, &cfg) != ESP_OK || !cfg) {
+    ESP_LOGE(TAG, "get_active_config_descriptor failed");
+    goto fail_close;
+  }
+  if (!find_speaker_altsetting(cfg)) {
+    ESP_LOGE(TAG, "No stereo PCM iso OUT alt-setting found (not a USB audio "
+                  "output, a packet does not fit its endpoint, or it needs "
+                  "high-speed USB)");
+    goto fail_close;
+  }
+  read_dac_name();
+  ESP_LOGI(TAG, "UAC %u.0: iface=%u alt=%u ep=0x%02x mps=%u slot=%u-bit "
+                "(%u significant) | AC iface=%u clocks=%d FUs=%d mixer=%u",
+           s_uac_ver, s_out_iface, s_out_alt, s_out_ep, s_out_mps,
+           s_out_subslot * 8U, s_out_bits, s_ac_iface, s_clock_count, s_fu_count,
+           s_mixer_id);
+
+  const uint32_t hz = s_cbs->rate();
+
+  /* UAC2: every clock source gets the rate BEFORE the alt is selected. */
+  if (s_uac_ver == 2) (void)set_dac_rate(hz);
+
+  /* usb_host_interface_claim() only configures the host pipes; the device's
+   * endpoint stays disabled until SET_INTERFACE. */
+  if (usb_host_interface_claim(s_client, s_dev, s_out_iface, s_out_alt) != ESP_OK) {
+    ESP_LOGE(TAG, "interface_claim(iface=%u alt=%u) failed", s_out_iface, s_out_alt);
+    goto fail_close;
+  }
+  const esp_err_t si = ctrl_xfer_sync(0x01, 0x0b, s_out_alt, s_out_iface, NULL, 0);
+  ESP_LOGI(TAG, "SET_INTERFACE(iface=%u alt=%u): %s", s_out_iface, s_out_alt,
+           esp_err_to_name(si));
+  if (s_uac_ver == 1) (void)set_dac_rate(hz); /* endpoint exists now */
+
+  pin_dac_volume();
+  if (s_mixer_id) {
+    (void)mixer_set_db(s_mixer_id, 1, 1, 0);
+    (void)mixer_set_db(s_mixer_id, 2, 2, 0);
+  }
+
+  s_streaming = true;
+  s_cbs->state(true);
+  if (start_urbs() != ESP_OK) {
+    ESP_LOGE(TAG, "start streaming failed");
+    s_streaming = false;
+    s_cbs->state(false);
+    stop_urbs();
+    free_urbs();
+    usb_host_interface_release(s_client, s_dev, s_out_iface);
+    goto fail_close;
+  }
+  ESP_LOGI(TAG, "USB DAC streaming at %u Hz, %u x %u ms transfers", (unsigned)hz,
+           (unsigned)NUM_URBS, (unsigned)PKTS);
+  return;
+
+fail_close:
+  set_dac_name("");
+  usb_host_device_close(s_client, s_dev);
+  s_dev = NULL;
+}
+
+static void teardown_device(void) {
+  if (s_streaming) {
+    s_streaming = false;
+    s_run = false;
+    s_cbs->state(false);
+  }
+  set_dac_name("");
+  stop_urbs();
+  free_urbs();
+  if (s_dev) {
+    usb_host_interface_release(s_client, s_dev, s_out_iface);
+    usb_host_device_close(s_client, s_dev);
+    s_dev = NULL;
+  }
+  ESP_LOGI(TAG, "USB DAC removed, waiting for a new one (xfer errors %u, packet "
+                "errors %u)", (unsigned)s_xfer_err, (unsigned)s_pkt_err);
+}
+
+/* ── Client (NEW_DEV / DEV_GONE) ─────────────────────────────────────────── */
+static void client_event_cb(const usb_host_client_event_msg_t *msg, void *arg) {
+  (void)arg;
+  if (msg->event == USB_HOST_CLIENT_EVENT_NEW_DEV) {
+    if (!s_dev && !s_connect_pending) {
+      s_pending_addr = msg->new_dev.address;
+      s_connect_pending = true;
+    }
+  } else if (msg->event == USB_HOST_CLIENT_EVENT_DEV_GONE) {
+    s_disconnect_pending = true;
+  }
+}
+
+static void usb_client_task(void *arg) {
+  (void)arg;
+  const usb_host_client_config_t cfg = {
+      .is_synchronous = false,
+      .max_num_event_msg = 5,
+      .async = {.client_event_callback = client_event_cb, .callback_arg = NULL},
+  };
+  if (usb_host_client_register(&cfg, &s_client) != ESP_OK) {
+    ESP_LOGE(TAG, "client_register failed");
+    vTaskDelete(NULL);
+    return;
+  }
+  ESP_LOGI(TAG, "USB host ready; waiting for a USB DAC dongle");
+  while (true) usb_host_client_handle_events(s_client, portMAX_DELAY);
+}
+
+/* Setup/teardown run on their own task so the blocking control transfers can
+ * wait while the client task keeps dispatching their completions. */
+static void usb_setup_task(void *arg) {
+  (void)arg;
+  while (true) {
+    if (s_disconnect_pending) {
+      s_disconnect_pending = false;
+      teardown_device();
+    }
+    if (s_connect_pending && s_client) {
+      s_connect_pending = false;
+      setup_device(s_pending_addr);
+    }
+    vTaskDelay(pdMS_TO_TICKS(20));
+  }
+}
+
+/* usb_host_install() puts the USB interrupt on the core that calls it, so it
+ * runs from a task pinned to the chosen core. */
+typedef struct {
+  SemaphoreHandle_t done;
+  esp_err_t result;
+} start_ctx_t;
+
+static void usb_start_task(void *arg) {
+  start_ctx_t *ctx = (start_ctx_t *)arg;
+  vbus_enable();
+  const usb_host_config_t host_cfg = {
+      .skip_phy_setup = false,
+      .intr_flags = ESP_INTR_FLAG_LEVEL1,
+  };
+  ctx->result = usb_host_install(&host_cfg);
+  if (ctx->result == ESP_OK) {
+    xTaskCreatePinnedToCore(usb_lib_task, "usb_lib", 4096, NULL, USB_LIB_PRIO,
+                            NULL, USB_CORE);
+    xTaskCreatePinnedToCore(usb_client_task, "usb_cli", 5120, NULL, USB_CLI_PRIO,
+                            NULL, USB_CORE);
+    xTaskCreatePinnedToCore(usb_setup_task, "usb_setup", 5120, NULL,
+                            USB_SETUP_PRIO, NULL, USB_CORE);
+  }
+  xSemaphoreGive(ctx->done);
+  vTaskDelete(NULL);
+}
+
+esp_err_t usb_uac_start(const usb_uac_cbs_t *cbs) {
+  if (!cbs || !cbs->fill || !cbs->done || !cbs->state || !cbs->rate)
+    return ESP_ERR_INVALID_ARG;
+  if (s_cbs) return ESP_OK;
+  s_cbs = cbs;
+  s_ctrl_sem = xSemaphoreCreateBinary();
+  s_ctrl_lock = xSemaphoreCreateMutex();
+  ESP_RETURN_ON_FALSE(s_ctrl_sem && s_ctrl_lock, ESP_ERR_NO_MEM, TAG, "no memory");
+
+  start_ctx_t ctx = {.done = xSemaphoreCreateBinary(), .result = ESP_FAIL};
+  ESP_RETURN_ON_FALSE(ctx.done, ESP_ERR_NO_MEM, TAG, "no memory");
+  if (xTaskCreatePinnedToCore(usb_start_task, "usb_start", 4096, &ctx, 5, NULL,
+                              USB_CORE) != pdPASS) {
+    vSemaphoreDelete(ctx.done);
+    return ESP_ERR_NO_MEM;
+  }
+  (void)xSemaphoreTake(ctx.done, portMAX_DELAY);
+  vSemaphoreDelete(ctx.done);
+  ESP_RETURN_ON_ERROR(ctx.result, TAG, "usb_host_install");
+  return ESP_OK;
+}

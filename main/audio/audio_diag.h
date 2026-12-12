@@ -50,9 +50,9 @@ void audio_diag_lifecycle_realtime_epoch(uint32_t generation);
 #endif
 
 #if defined(CONFIG_AIRPLAY_DIAG_PLAYOUT) && CONFIG_AIRPLAY_DIAG_PLAYOUT
-void audio_diag_playout_i2s(uint32_t mclk_hz, uint32_t dma_desc,
-                            uint32_t dma_frames, uint32_t isr_iram_safe);
-#define AUDIO_DIAG_PLAYOUT_I2S(...) audio_diag_playout_i2s(__VA_ARGS__)
+void audio_diag_playout_usb(uint32_t rate_hz, uint32_t urbs,
+                            uint32_t packets_per_urb);
+#define AUDIO_DIAG_PLAYOUT_USB(...) audio_diag_playout_usb(__VA_ARGS__)
 #else
-#define AUDIO_DIAG_PLAYOUT_I2S(...) do {} while (0)
+#define AUDIO_DIAG_PLAYOUT_USB(...) do {} while (0)
 #endif

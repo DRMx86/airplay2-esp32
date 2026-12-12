@@ -23,7 +23,7 @@ typedef struct {
   int frame_size;
 } audio_format_t;
 
-/* Initial I2S rate; the playout task switches to the active stream's rate. */
+/* Initial output rate; the playout task switches to the active stream's rate. */
 #define AUDIO_PIPELINE_RATE_HZ 44100U
 
 typedef enum {
@@ -49,7 +49,7 @@ bool audio_receiver_is_initialized(void);
 /* True only at a completed media stop boundary; persistent workers may exist. */
 bool audio_receiver_is_idle(void);
 /* Wi-Fi scans need temporary heap headroom. This is a full audio-engine
- * memory release (except for the already-created I2S driver itself): current
+ * memory release (except for the already-created output driver itself): current
  * media is stopped, audio worker tasks exit, all large codec/PCM stores are
  * freed, and audio_receiver_init() may be called afterwards to restore the
  * engine. Call only after the RTSP server has stopped accepting clients. */

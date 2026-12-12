@@ -21,6 +21,7 @@ set(SRC_FILES
     "audio/pcm_fifo.c"
     "audio/pcm_rtp_ring.c"
     "audio/audio_playout.c"
+    "audio/usb_uac.c"
     "audio/audio_crypto.c"
     "network/ptp_clock.c"
 )
@@ -47,7 +48,7 @@ idf_component_register(
     INCLUDE_DIRS "." "audio"
     PRIV_REQUIRES
         esp_driver_gpio
-        esp_driver_i2s
+        espressif__usb
         nvs_flash
         esp_wifi
         esp_netif

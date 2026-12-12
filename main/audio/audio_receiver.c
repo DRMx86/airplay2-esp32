@@ -53,7 +53,7 @@
 #define AP2_RT_STAGE_STACK         4096U
 #define AP2_STATUS_STACK             6144U
 #define AP2_AAC_RX_CORE            1  /* buffered TCP reader */
-#define AP2_PLAYOUT_CORE           1  /* I2S playout + ALAC staging */
+#define AP2_PLAYOUT_CORE           1  /* USB playout + ALAC staging */
 #define AP2_BUFFERED_PROCESSOR_CORE 0 /* AAC/ALAC decrypt/decode/EQ */
 #define AP2_RX_PRIORITY            4  /* raw TCP reader (Core1, below playout and ALAC staging) */
 #define AP2_DECODE_PRIORITY        4  /* AAC processor; RTSP control (prio 17, same core) preempts it */
@@ -77,7 +77,7 @@
  * output stays out of sync by more than this for AP2_RESYNC_HOLD_US (about
  * Shairport's 40-sample sync history), late audio is dropped (the cursor
  * skips forward by the error) and early audio re-primes at the presentation
- * point. Smaller errors are left to the I2S clock servo (no stuffing). */
+ * point. Smaller errors are left to the rate servo (no stuffing). */
 #define AP2_RESYNC_THRESHOLD_US      50000
 #define AP2_RESYNC_HOLD_US         1000000LL
 /* Buffered timing watchdog: anchor + play but the PTP mapping never
@@ -96,22 +96,22 @@
 #define AP2_PID_MIN_TUNE_PPM            1  /* the divider is dithered: any ppm is exact */
 #define AP2_PID_MAX_JUMP_PPM            80
 
-/* Continuous-start alignment. A new generation enables I2S only once.
+/* Continuous-start alignment. A new generation enables output only once.
  * Every DMA descriptor is preloaded with a silent block; they establish the
  * actual running sample-clock phase. The first tagged EOF gives a precise PTP
  * observation; while the remaining silent blocks are still playing, the first
  * real block is queued from the RTP sample that belongs at the physical DMA
- * boundary after them. I2S is never disabled between phase measurement and
+ * boundary after them. output is never disabled between phase measurement and
  * real audio, avoiding non-repeatable second-enable latency.
  * (Blocks are AUDIO_PLAYOUT_FRAMES = 480 frames, 10.9 ms.) */
 #define AP2_START_SILENCE_FUTURE_BLOCKS    2U
 #define AP2_START_REAL_BOUNDARY_BLOCKS \
-  (AP2_START_SILENCE_FUTURE_BLOCKS + AUDIO_PLAYOUT_DMA_BLOCKS)
+  (AP2_START_SILENCE_FUTURE_BLOCKS + AUDIO_PLAYOUT_BLOCKS)
 /* Longest wait for a probe EOF: a warm prime's probe plays after up to all
  * queued descriptors; allow two more blocks. */
 #define AP2_START_ALIGN_TIMEOUT_US \
-  ((int64_t)(AUDIO_PLAYOUT_DMA_BLOCKS + 2U) * AUDIO_PLAYOUT_FRAMES * \
-   1000000LL / 44100LL + 10000LL) /* slowest I2S rate: longest wait */
+  ((int64_t)(AUDIO_PLAYOUT_BLOCKS + 2U) * AUDIO_PLAYOUT_FRAMES * \
+   1000000LL / 44100LL + 10000LL) /* slowest output rate: longest wait */
 #define AP2_START_PRIME_GUARD_BLOCKS        4U
 
 /* PID servo around tagged DMA-EOF phase.
@@ -119,7 +119,7 @@
  * motion through zero.  The derivative is low-pass filtered because the PTP
  * timestamp itself has some jitter.  PID is evaluated more often than the
  * physical tune operation so control knowledge can evolve without retuning
- * the I2S clock every second. */
+ * the output rate every second. */
 #define AP2_PID_KP_PPM_PER_MS          22.0
 #define AP2_PID_KI_PPM_PER_MS_S         0.55
 #define AP2_PID_KD_PPM_PER_MS_PER_S    55.0
@@ -143,7 +143,7 @@
  * +/-1 ms and the crystal error would never be learned precisely. Every window
  * the centring loop measures the real phase slope and steers the frequency so
  * that sync approaches 0 at <= AP2_CENTER_MAX_SLOPE_US_S and then stays flat.
- * 1 ppm of I2S rate change = 1 us/s of sync slope. */
+ * 1 ppm of output rate change = 1 us/s of sync slope. */
 #define AP2_CENTER_WINDOW_US         15000000LL /* slope measurement window */
 #define AP2_CENTER_QUIET_US                50    /* |sync| below: aim for 0 slope */
 #define AP2_CENTER_TIME_S                20.0   /* approach time constant */
@@ -234,7 +234,7 @@ typedef struct {
   volatile bool engine_running;
   volatile bool rx_running;
 
-  SemaphoreHandle_t publish_mutex; /* producers/FLUSH only; never I2S */
+  SemaphoreHandle_t publish_mutex; /* producers/FLUSH only; never output */
   ap2_buffered_fifo_t *transport;
   TaskHandle_t processor_task;
   TaskHandle_t playout_task;
@@ -251,7 +251,7 @@ typedef struct {
   uint8_t *codec_workspace;       /* shared AAC payload / ALAC large buffers */
   size_t codec_workspace_size;
   bool realtime_workspace_bound;
-  pcm_fifo_t *pcm_fifo;              /* final EQ'd PCM -> PTP/I2S, play order */
+  pcm_fifo_t *pcm_fifo;              /* final EQ'd PCM -> PTP/output, play order */
   pcm_rtp_ring_t *realtime_stage_ring; /* raw decoded ALAC, RTP-addressed */
 
   portMUX_TYPE state_mux;
@@ -288,19 +288,19 @@ typedef struct {
   /* Buffered transport control state belongs to one codec/session only.
    * FLUSH decisions must never reuse a sequence number from an older AAC
    * session after ALAC was active. */
-  volatile bool i2s_flush_requested;
+  volatile bool out_flush_requested;
   volatile bool playout_servo_reset_requested;
-  volatile uint32_t i2s_rate_wanted;
+  volatile uint32_t out_rate_wanted;
   /* Hard stream/session boundaries are requested by the RTSP/control core but
    * executed by the single-owner playout task. The sequence pair provides a
    * bounded acknowledgement so the next codec SETUP cannot race ahead of an
-   * unprocessed I2S flush/reset. */
+   * unprocessed output flush/reset. */
   volatile uint32_t playout_quiesce_req;
   volatile uint32_t playout_quiesce_ack;
   output_sync_state_t output_sync;
 
   /* Only the existing 1 Hz PID loop publishes these. The 2 s status
-   * task reads them; no packet/decode/I2S-completion instrumentation is added. */
+   * task reads them; no packet/decode/completion instrumentation is added. */
   volatile bool status_sync_valid;
   volatile int32_t status_sync_us;
   volatile bool status_phase_valid;
@@ -848,7 +848,7 @@ static void mark_timeline_discontinuity(void) {
   s.rt_media_rebase_bias_ns = 0;
   taskEXIT_CRITICAL(&s.state_mux);
   realtime_stage_kick();
-  __atomic_store_n(&s.i2s_flush_requested, true, __ATOMIC_RELEASE);
+  __atomic_store_n(&s.out_flush_requested, true, __ATOMIC_RELEASE);
   media_control_wake();
 }
 
@@ -868,7 +868,7 @@ static void pause_presentation_timing(void) {
   s.rt_media_rebase_bias_ns = 0;
   taskEXIT_CRITICAL(&s.state_mux);
   realtime_stage_kick();
-  __atomic_store_n(&s.i2s_flush_requested, true, __ATOMIC_RELEASE);
+  __atomic_store_n(&s.out_flush_requested, true, __ATOMIC_RELEASE);
   media_control_wake();
 }
 
@@ -1066,7 +1066,7 @@ static void buffered_timing_watchdog(const timing_snapshot_t *snap) {
 /* The playout task never logs. It posts numbers into these
  * single-writer mailboxes (seqlock) and the low-priority audio_status_task
  * formats and prints them. A log line can block on UART/USB for milliseconds;
- * that must never happen on the task that feeds I2S. */
+ * that must never happen on the task that feeds output. */
 typedef struct {
   volatile uint32_t seq;   /* odd while the writer is updating */
   volatile uint32_t count; /* events posted so far */
@@ -1133,17 +1133,17 @@ static void status_print_playout_events(void) {
              (long)v[0], (long)v[1], (long)v[2], (long)v[3], (long)v[4]);
   if (pevt_take(PEVT_RESYNC, &last[PEVT_RESYNC], v, NULL, &missed))
     AP_LOGW(TAG, "RESYNC #%ld: sync error %+.2f ms beyond %.0f ms for %ld ms "
-                  "-> %s (I2S servo %+ld ppm kept)",
+                  "-> %s (rate servo %+ld ppm kept)",
              (long)v[0], (double)v[1] / 1000.0,
              (double)AP2_RESYNC_THRESHOLD_US / 1000.0, (long)v[2],
              v[4] > 0 ? "late: dropped the late audio" : "early: re-prime",
              (long)v[3]);
   if (pevt_take(PEVT_CENTER, &last[PEVT_CENTER], v, NULL, &missed))
-    ESP_LOGI(TAG, "SERVO CENTER: sync %+.2f ms, slope %+.1f us/s -> I2S %+ld ppm%s",
+    ESP_LOGI(TAG, "SERVO CENTER: sync %+.2f ms, slope %+.1f us/s -> output %+ld ppm%s",
              (double)v[0] / 1000.0, (double)v[1] / 10.0, (long)v[2],
              missed ? " (+earlier steps)" : "");
   if (pevt_take(PEVT_TUNE_FAIL, &last[PEVT_TUNE_FAIL], v, NULL, &missed))
-    ESP_LOGW(TAG, "I2S clock tune to %+ld ppm failed: %s (failures=%ld); "
+    ESP_LOGW(TAG, "output rate tune to %+ld ppm failed: %s (failures=%ld); "
                   "drift is NOT being corrected",
              (long)v[0], esp_err_to_name((esp_err_t)v[1]), (long)v[2]);
   if (pevt_take(PEVT_FLUSH_FAIL, &last[PEVT_FLUSH_FAIL], v, &str, &missed))
@@ -1311,7 +1311,7 @@ static void audio_status_task(void *arg) {
 
       if (sync_valid && ps.valid) {
         ESP_LOGI(STATUS_TAG,
-                 "%s | %d Hz | %s | sync=%+.2fms | i2s=%+ldppm | ptpD=%+.2fms | "
+                 "%s | %d Hz | %s | sync=%+.2fms | tune=%+ldppm | ptpD=%+.2fms | "
                  "gm=%08lx%s | fifo=%u/%uKiB rx=%luKB/s | pcm=%.0fms",
                  snap.format.codec, sr, input_bits,
                  (double)sync_us / 1000.0, (long)correction_ppm,
@@ -1321,7 +1321,7 @@ static void audio_status_task(void *arg) {
                  status_frames_to_ms(pcm_frames, sr));
       } else {
         ESP_LOGI(STATUS_TAG,
-                 "%s | %d Hz | %s | sync=%s | i2s=%+ldppm | ptpD=%s | "
+                 "%s | %d Hz | %s | sync=%s | tune=%+ldppm | ptpD=%s | "
                  "gm=%08lx%s | fifo=%u/%uKiB rx=%luKB/s | pcm=%.0fms",
                  snap.format.codec, sr, input_bits,
                  sync_valid ? "valid" : "n/a", (long)correction_ppm,
@@ -1363,7 +1363,7 @@ static void audio_status_task(void *arg) {
       }
       if (sync_valid && phase_valid && ps.valid) {
         ESP_LOGI(STATUS_TAG,
-                 "ALAC | %d Hz | %s | sync=%+.2fms | phase=%+.2fms | i2s=%+ldppm | "
+                 "ALAC | %d Hz | %s | sync=%+.2fms | phase=%+.2fms | tune=%+ldppm | "
                  "ptpD=%+.2fms | gm=%08lx | epoch=%lu | frameq=%lu/%lu | "
                  "raw=%.0fms | pcm=%.0fms",
                  sr, input_bits, (double)sync_us / 1000.0, (double)phase_us / 1000.0,
@@ -1375,7 +1375,7 @@ static void audio_status_task(void *arg) {
                  status_frames_to_ms(pcm_frames, sr));
       } else {
         ESP_LOGI(STATUS_TAG,
-                 "ALAC | %d Hz | %s | sync=%s | phase=%s | i2s=%+ldppm | ptpD=%s | "
+                 "ALAC | %d Hz | %s | sync=%s | phase=%s | tune=%+ldppm | ptpD=%s | "
                  "gm=%08lx | epoch=%lu | frameq=%lu/%lu | raw=%.0fms | pcm=%.0fms",
                  sr, input_bits, sync_valid ? "valid" : "n/a",
                  phase_valid ? "valid" : "n/a",
@@ -1415,9 +1415,9 @@ static void audio_status_notify(void) {
 /* ---- AUDIO EVT: every event that can be heard as a click, pop or gap ----
  * Producers (playout, AAC processor, ALAC staging) only copy a few numbers
  * into this small ring under a spinlock and wake the status task, which
- * prints them. Nothing here blocks or logs on the I2S feeding path. */
+ * prints them. Nothing here blocks or logs on the output feeding path. */
 typedef enum {
-  AEVT_I2S_STOP = 0,  /* str = reason, a = generation */
+  AEVT_OUT_STOP = 0,  /* str = reason, a = generation */
   AEVT_PLAY_START,    /* a = generation, b = first RTP, c = stream type */
   AEVT_SILENCE_BEGIN, /* a = RTP: whole playout blocks played as zeros */
   AEVT_SILENCE_END,   /* a = RTP, b = silent blocks */
@@ -1426,8 +1426,8 @@ typedef enum {
   AEVT_AAC_MUTE,      /* a = seq, b = RTP, c = RTP gap (0: first of sequence) */
   AEVT_AAC_LOST,      /* str = why, a = seq */
   AEVT_ALAC_SILENCE,  /* a = RTP, b = frames (recovery window ran out) */
-  AEVT_I2S_IDLE,      /* str = reason, a = generation, b = fade-out ms (0: none):
-                         I2S keeps running and plays zeros */
+  AEVT_OUT_IDLE,      /* str = reason, a = generation, b = fade-out ms (0: none):
+                         output keeps running and plays zeros */
   AEVT_AAC_FIRST_PACKET, /* a = seq, b = RTP, c = anchor age ms, d = lead us */
   AEVT_AAC_FIRST_DECODE, /* a = seq, b = lead us, c = elapsed ms, d = late count */
 } aevt_kind_t;
@@ -1497,8 +1497,8 @@ static void status_print_audio_events(void) {
     if (!have) {
       const int64_t now_us = esp_timer_get_time();
       if (tune_steps != 0 && now_us - tune_logged_us >= AEVT_TUNE_LOG_US) {
-        ESP_LOGI(TAG, "AUDIO EVT %lu ms: I2S clock retune %+ld -> %+ld ppm"
-                      " in %lu steps over the last %ld s (LIVE, I2S not stopped)",
+        ESP_LOGI(TAG, "AUDIO EVT %lu ms: output rate retune %+ld -> %+ld ppm"
+                      " in %lu steps over the last %ld s (LIVE, output not stopped)",
                  (unsigned long)(now_us / 1000LL), (long)tune_from,
                  (long)tune_to, (unsigned long)tune_steps,
                  (long)((now_us - tune_logged_us) / 1000000LL));
@@ -1510,33 +1510,33 @@ static void status_print_audio_events(void) {
 
     const unsigned long ms = (unsigned long)(e.t_us / 1000LL);
     switch ((aevt_kind_t)e.kind) {
-      case AEVT_I2S_STOP:
+      case AEVT_OUT_STOP:
         last_stop_us = e.t_us;
-        ESP_LOGW(TAG, "AUDIO EVT %lu ms: I2S STOP (clocks halted) reason=%s gen=%ld",
+        ESP_LOGW(TAG, "AUDIO EVT %lu ms: OUTPUT STOP (queue dropped) reason=%s gen=%ld",
                  ms, e.str ? e.str : "?", (long)e.a);
         break;
       case AEVT_PLAY_START:
         if (e.d)
           ESP_LOGW(TAG, "AUDIO EVT %lu ms: PLAY START gen=%ld rtp=%lu %s"
-                        " (I2S kept running, %ld ms of zeros before)",
+                        " (output kept running, %ld ms of zeros before)",
                    ms, (long)e.a, (unsigned long)(uint32_t)e.b,
                    e.c == AUDIO_STREAM_REALTIME ? "ALAC" : "AAC",
                    last_idle_us ? (long)((e.t_us - last_idle_us) / 1000LL) : -1L);
         else
-          ESP_LOGW(TAG, "AUDIO EVT %lu ms: I2S PLAY START gen=%ld rtp=%lu %s"
-                        " (%ld ms after last I2S stop)",
+          ESP_LOGW(TAG, "AUDIO EVT %lu ms: OUTPUT PLAY START gen=%ld rtp=%lu %s"
+                        " (%ld ms after last output stop)",
                    ms, (long)e.a, (unsigned long)(uint32_t)e.b,
                    e.c == AUDIO_STREAM_REALTIME ? "ALAC" : "AAC",
                    last_stop_us ? (long)((e.t_us - last_stop_us) / 1000LL) : -1L);
         break;
-      case AEVT_I2S_IDLE:
+      case AEVT_OUT_IDLE:
         last_idle_us = e.t_us;
         if (e.b > 0)
-          ESP_LOGW(TAG, "AUDIO EVT %lu ms: I2S KEEPS RUNNING, playing zeros after a"
+          ESP_LOGW(TAG, "AUDIO EVT %lu ms: OUTPUT KEEPS RUNNING, playing zeros after a"
                         " %ld ms fade-out (%s) gen=%ld",
                    ms, (long)e.b, e.str ? e.str : "?", (long)e.a);
         else
-          ESP_LOGW(TAG, "AUDIO EVT %lu ms: I2S KEEPS RUNNING, playing zeros (%s) gen=%ld",
+          ESP_LOGW(TAG, "AUDIO EVT %lu ms: OUTPUT KEEPS RUNNING, playing zeros (%s) gen=%ld",
                    ms, e.str ? e.str : "?", (long)e.a);
         break;
       case AEVT_SILENCE_BEGIN:
@@ -1557,9 +1557,9 @@ static void status_print_audio_events(void) {
         /* Phase recovery retunes up to once a second: print the first step,
          * then one summary line per AEVT_TUNE_LOG_US. */
         if (tune_steps == 0 && e.t_us - tune_logged_us >= AEVT_TUNE_LOG_US) {
-          ESP_LOGI(TAG, "AUDIO EVT %lu ms: I2S clock retune %+ld -> %+ld ppm"
+          ESP_LOGI(TAG, "AUDIO EVT %lu ms: output rate retune %+ld -> %+ld ppm"
                         " (step %+ld, LIVE: one register write in %ld us,"
-                        " I2S not stopped)",
+                        " output not stopped)",
                    ms, (long)e.a, (long)e.b, (long)(e.b - e.a), (long)e.c);
           tune_logged_us = e.t_us;
         } else {
@@ -1645,7 +1645,7 @@ static void wait_until_presentation_ns(const timing_snapshot_t *snap,
         current.anchor_clock_id != snap->anchor_clock_id ||
         current.anchor_ptp_ns != snap->anchor_ptp_ns ||
         current.anchor_rtp != snap->anchor_rtp ||
-        __atomic_load_n(&s.i2s_flush_requested, __ATOMIC_ACQUIRE)) break;
+        __atomic_load_n(&s.out_flush_requested, __ATOMIC_ACQUIRE)) break;
     const uint64_t now = presentation_now_ns(snap);
     if (now >= target_ns) break;
     const uint64_t remain_us = (target_ns - now) / 1000ULL;
@@ -1781,7 +1781,7 @@ static bool pcm_rewind_for_resend(uint32_t rtp, uint32_t pcm_generation,
 }
 
 /* Pure centring decision (host-tested). Returns the frequency step in ppm to
- * add to the current I2S correction, or 0. `slope_us_s` is the measured sync
+ * add to the current output correction, or 0. `slope_us_s` is the measured sync
  * slope over the last window while the clock was NOT being retuned. */
 /* Learned clock correction, remembered across sessions until reboot. The
  * needed ppm is the ESP crystal error plus the sender's: keyed by the anchor
@@ -1898,7 +1898,7 @@ static bool buffered_select_format(
   }
   if (valid) {
     if (rate_changed) {
-      __atomic_store_n(&s.i2s_flush_requested, true, __ATOMIC_RELEASE);
+      __atomic_store_n(&s.out_flush_requested, true, __ATOMIC_RELEASE);
       (void)reset_buffered_pcm_store();
     }
     audio_format_t next = {
@@ -2024,7 +2024,7 @@ static void ap2_buffered_processor_task(void *arg) {
         s.transport, AP2_PACKET_MAX, &head);
     if (peek_err != ESP_OK) {
       uint32_t wanted_tail = 0;
-      const uint32_t margin = AUDIO_PLAYOUT_DMA_BLOCKS * AUDIO_PLAYOUT_FRAMES +
+      const uint32_t margin = AUDIO_PLAYOUT_BLOCKS * AUDIO_PLAYOUT_FRAMES +
           (uint32_t)((uint64_t)(snap.format.sample_rate > 0 ? snap.format.sample_rate : 44100) *
                      (2U * AP2_NO_TIMING_WAIT_MS) / 1000U);
       const bool eof = ap2_buffered_fifo_eof_pending(s.transport);
@@ -2052,8 +2052,8 @@ static void ap2_buffered_processor_task(void *arg) {
 #if defined(CONFIG_AIRPLAY_LOG_AUDIO_EVENTS) && CONFIG_AIRPLAY_LOG_AUDIO_EVENTS
       sd_active = false;
 #endif
-      /* New connection: stop I2S before the old PCM is invalidated. */
-      __atomic_store_n(&s.i2s_flush_requested, true, __ATOMIC_RELEASE);
+      /* New connection: stop output before the old PCM is invalidated. */
+      __atomic_store_n(&s.out_flush_requested, true, __ATOMIC_RELEASE);
       media_control_wake();
       xSemaphoreTake(s_buffered_control.mutex, portMAX_DELAY);
       xSemaphoreTake(s.publish_mutex, portMAX_DELAY);
@@ -2231,7 +2231,7 @@ static void ap2_buffered_processor_task(void *arg) {
      * packet remains at the raw FIFO head while waiting, so AutoMix can park
      * 90-120 seconds of compressed audio cheaply in the large FIFO. */
     if (lead >= max_lead) {
-      const uint32_t margin = AUDIO_PLAYOUT_DMA_BLOCKS * AUDIO_PLAYOUT_FRAMES +
+      const uint32_t margin = AUDIO_PLAYOUT_BLOCKS * AUDIO_PLAYOUT_FRAMES +
           (uint32_t)((uint64_t)sr * (2U * AP2_NO_TIMING_WAIT_MS) / 1000U);
       if (aac_decoder_tail_due(decoder, wanted, margin))
         buffered_drain_limiter(decoder, tail_generation, tail_seq, tail_epoch);
@@ -2770,7 +2770,7 @@ static bool completion_sync_us(const timing_snapshot_t *snap,
   return true;
 }
 
-static void process_i2s_completions(const timing_snapshot_t *snap) {
+static void process_completions(const timing_snapshot_t *snap) {
   audio_playout_completion_t done;
   while (audio_playout_poll_completion(&done)) {
     int32_t sync_us = 0;
@@ -2844,7 +2844,7 @@ static void apply_output_volume_f32(float *pcm, uint32_t frames,
 
 /* Fade-in after a stop (audio_fade.h): the first AP2_FADE_IN_FRAMES frames
  * of every start that follows a stop (pause, FLUSH, track change, seek, lost
- * timing, the first start, any I2S stop) rise from 0 along an S-curve, so
+ * timing, the first start, any output stop) rise from 0 along an S-curve, so
  * a song resumed mid-waveform starts without a click. Only a stop arms it:
  * inside a running stream (gapless, AutoMix, a re-prime while playing) the
  * audio is never touched. After the fade the chain is bit-exact again.
@@ -2875,7 +2875,7 @@ static void fade_in_apply(float *pcm, uint32_t frames) {
 
 /* The end of the float chain: EQ, volume, loudness, the fade-in after a
  * stop, then the one and only saturation float -> 32-bit slot, in place.
- * Returns the same memory as the I2S block. Only the playout task calls this,
+ * Returns the same memory as the output block. Only the playout task calls this,
  * and only for blocks that are really played, so the EQ filter history is
  * exactly the audio that was heard: PCM replaced in the FIFO (AutoMix
  * re-send, FLUSH) never passed through it, and EQ changes are heard within
@@ -2893,13 +2893,13 @@ static const audio_out_sample_t *output_stage(float *block, uint32_t frames,
 }
 
 
-#if CONFIG_AIRPLAY_I2S_KEEP_RUNNING
-/* A failed I2S stop stays pending (i2s_flush_requested) and is retried as a
+#if CONFIG_AIRPLAY_USB_KEEP_RUNNING
+/* A failed output stop stays pending (out_flush_requested) and is retried as a
  * real stop, never answered with zeros. Playout task only. */
 static bool s_stop_retry;
 #endif
 
-/* I2S lifecycle is single-owner on the playout task.  A failed flush must
+/* output lifecycle is single-owner on the playout task.  A failed flush must
  * never be treated as a successful STOPPED boundary: the driver may still be
  * RUNNING or may still contain preloaded DMA.  Keep the control request
  * pending so the next playout iteration retries before any new PRIME work is
@@ -2908,37 +2908,37 @@ static bool playout_flush_checked(const char *reason) {
   const bool was_running = audio_playout_is_enabled();
   const esp_err_t err = audio_playout_flush();
   if (err == ESP_OK) {
-#if CONFIG_AIRPLAY_I2S_KEEP_RUNNING
+#if CONFIG_AIRPLAY_USB_KEEP_RUNNING
     s_stop_retry = false;
 #endif
     if (was_running) {
-      aevt_post(AEVT_I2S_STOP, reason ? reason : "unknown",
+      aevt_post(AEVT_OUT_STOP, reason ? reason : "unknown",
                 (int32_t)__atomic_load_n(&s.generation, __ATOMIC_RELAXED), 0, 0, 0);
     }
-    /* I2S is stopped. Only now forget the EQ and loudness filters' memory of
+    /* output is stopped. Only now forget the EQ and loudness filters' memory of
      * the audio before the stop, so whatever plays next starts from silence. */
     audio_eq_reset_state();
     audio_loudness_reset();
     fade_in_arm();
     return true;
   }
-#if CONFIG_AIRPLAY_I2S_KEEP_RUNNING
+#if CONFIG_AIRPLAY_USB_KEEP_RUNNING
   s_stop_retry = true;
 #endif
-  __atomic_store_n(&s.i2s_flush_requested, true, __ATOMIC_RELEASE);
+  __atomic_store_n(&s.out_flush_requested, true, __ATOMIC_RELEASE);
   media_control_wake();
   pevt_post(PEVT_FLUSH_FAIL, (int32_t)err, 0, 0, 0, 0,
             reason ? reason : "unknown");
   return false;
 }
 
-/* Soft stop (pause, FLUSH, seek, track change, lost timing) with the I2S
+/* Soft stop (pause, FLUSH, seek, track change, lost timing) with the output
  * clocks running: the audio queued in the DMA fades out (~55-75 ms) and the
  * caller keeps feeding zeros (*idle_zeros) until the next warm start, which
- * fades in. Returns false when that is not possible (option off, I2S not
+ * fades in. Returns false when that is not possible (option off, output not
  * running, a stop retry pending, descriptors not known yet): the caller then
- * stops I2S as before. */
-#if CONFIG_AIRPLAY_I2S_KEEP_RUNNING
+ * stops output as before. */
+#if CONFIG_AIRPLAY_USB_KEEP_RUNNING
 static bool playout_keep_running_stop(const char *reason, bool *idle_zeros) {
   uint32_t faded_frames = 0U;
   if (s_stop_retry || !audio_playout_is_enabled() ||
@@ -2950,7 +2950,7 @@ static bool playout_keep_running_stop(const char *reason, bool *idle_zeros) {
   audio_loudness_reset();
   fade_in_arm();
   if (!*idle_zeros) {
-    aevt_post(AEVT_I2S_IDLE, reason ? reason : "unknown",
+    aevt_post(AEVT_OUT_IDLE, reason ? reason : "unknown",
               (int32_t)__atomic_load_n(&s.generation, __ATOMIC_RELAXED),
               (int32_t)(((uint64_t)faded_frames * 1000ULL) /
                         audio_playout_get_rate()), 0, 0);
@@ -2972,9 +2972,9 @@ static inline bool playout_keep_running_stop(const char *reason,
  * written). */
 static audio_out_sample_t s_silence_block[AUDIO_PLAYOUT_FRAMES * 2U];
 
-/* ---- wired latency measurement: the I2S side ----
+/* ---- wired latency measurement: the output side ----
  * Runs like the Wi-Fi scan. The web handler stops RTSP and releases
- * the audio engine (playout task stopped, codec memory freed), so the I2S
+ * the audio engine (playout task stopped, codec memory freed), so the output
  * driver has no other owner and the ADC gets internal DMA memory. The caller's
  * task then plays silence + LATENCY_CAL_BURSTS chirps and records, from the
  * tagged DMA completions, when each chirp started at the same reference point
@@ -2985,7 +2985,7 @@ static audio_out_sample_t s_silence_block[AUDIO_PLAYOUT_FRAMES * 2U];
 #define CAL_BURST_EVERY     20U   /* ~218 ms between chirps */
 #define CAL_TAIL_BLOCKS     20U   /* covers up to ~218 ms of chain latency */
 #define CAL_TOTAL_BLOCKS    (CAL_LEAD_BLOCKS + LATENCY_CAL_BURSTS * CAL_BURST_EVERY + CAL_TAIL_BLOCKS)
-#define CAL_I2S_RATE_HZ     audio_playout_get_rate()
+#define CAL_RATE_HZ     audio_playout_get_rate()
 
 static struct {
   int64_t emit_us[LATENCY_CAL_BURSTS];
@@ -3009,7 +3009,7 @@ static void cal_take_completion(const audio_playout_completion_t *d) {
   /* done_local_us marks the END of the block (the sync servo's reference);
    * the chirp starts at the first sample of the block. */
   s_cal.emit_us[k] = d->done_local_us -
-      ((int64_t)d->frames * 1000000LL) / (int64_t)CAL_I2S_RATE_HZ;
+      ((int64_t)d->frames * 1000000LL) / (int64_t)CAL_RATE_HZ;
   s_cal.n_emit++;
 }
 
@@ -3021,7 +3021,7 @@ static esp_err_t playout_run_latency_calibration_blocks(
 
   if (!playout_flush_checked("latency-cal")) return ESP_FAIL;
   bool preload_ok = true;
-  for (uint32_t k = 0; k < AUDIO_PLAYOUT_DMA_BLOCKS && preload_ok; ++k) {
+  for (uint32_t k = 0; k < AUDIO_PLAYOUT_BLOCKS && preload_ok; ++k) {
     preload_ok = audio_playout_preload_tagged(silence, AUDIO_PLAYOUT_FRAMES, k,
                                               CAL_GENERATION) == ESP_OK;
   }
@@ -3030,10 +3030,10 @@ static esp_err_t playout_run_latency_calibration_blocks(
     return ESP_FAIL;
   }
   audio_playout_completion_t d;
-  for (uint32_t idx = AUDIO_PLAYOUT_DMA_BLOCKS; idx < CAL_TOTAL_BLOCKS; ++idx) {
+  for (uint32_t idx = AUDIO_PLAYOUT_BLOCKS; idx < CAL_TOTAL_BLOCKS; ++idx) {
     const bool is_burst = cal_block_is_burst(idx, NULL);
     if (is_burst) {
-      latency_cal_fill_burst(burst, AUDIO_PLAYOUT_FRAMES, CAL_I2S_RATE_HZ);
+      latency_cal_fill_burst(burst, AUDIO_PLAYOUT_FRAMES, CAL_RATE_HZ);
       /* The burst skips the EQ and its crossover: a bi-amped speaker's
        * tweeter output stays silent. */
       const int tweeter = audio_eq_tweeter_output();
@@ -3089,8 +3089,8 @@ static esp_err_t playout_write(const audio_out_sample_t *blk, uint32_t frames,
 static void ap2_playout_task(void *arg) {
   (void)arg;
   /* One block: float PCM read from the FIFO, then volume and loudness in
-   * place, then converted in place to the 32-bit I2S slots (float and int32
-   * are both 4 bytes). i2s_channel_write() copies it into the DMA before
+   * place, then converted in place to the 32-bit output samples (float and int32
+   * are both 4 bytes). audio_playout_write_tagged() copies it into the queue before
    * returning, so one block is enough. */
   _Static_assert(sizeof(float) == sizeof(audio_out_sample_t),
                  "in-place float -> int32 conversion needs equal sizes");
@@ -3122,11 +3122,11 @@ static void ap2_playout_task(void *arg) {
   uint32_t zero_blocks = 0; /* consecutive whole blocks played as zeros */
   /* Why the next PRIMING flush happens, for the AUDIO EVT log. */
   const char *restart_reason = "prime-start";
-  /* With CONFIG_AIRPLAY_I2S_KEEP_RUNNING, pause, FLUSH and track changes
-   * fade out the queued audio, keep the I2S clocks running and play zeros;
-   * a new start is then aligned on the running DMA ("warm" prime). I2S is
+  /* With CONFIG_AIRPLAY_USB_KEEP_RUNNING, pause, FLUSH and track changes
+   * fade out the queued audio, keep the output stream running and play zeros;
+   * a new start is then aligned on the running DMA ("warm" prime). output is
    * disabled only at hard boundaries (session/codec, DMA fault). Without it
-   * every stop disables I2S; the warm prime is then used only for a re-prime
+   * every stop disables output; the warm prime is then used only for a re-prime
    * while playing. Every start after a stop fades in (fade_in_apply). */
   bool warm_prime = false;
   bool retune_pending = false;
@@ -3207,9 +3207,9 @@ static void ap2_playout_task(void *arg) {
 
     {
       const uint32_t want_rate =
-          __atomic_load_n(&s.i2s_rate_wanted, __ATOMIC_ACQUIRE);
+          __atomic_load_n(&s.out_rate_wanted, __ATOMIC_ACQUIRE);
       if (want_rate != 0U && want_rate != audio_playout_get_rate()) {
-        if (!playout_flush_checked("I2S rate change")) {
+        if (!playout_flush_checked("output rate change")) {
           vTaskDelay(1);
           continue;
         }
@@ -3236,12 +3236,12 @@ static void ap2_playout_task(void *arg) {
     }
 
     const bool flush_requested =
-        __atomic_exchange_n(&s.i2s_flush_requested, false, __ATOMIC_ACQ_REL);
+        __atomic_exchange_n(&s.out_flush_requested, false, __ATOMIC_ACQ_REL);
     const bool dma_fault = audio_playout_has_fault();
     if (flush_requested || dma_fault) {
       /* Pause, FLUSH, track change, seek: silence the DMA and keep the
-       * clocks running (CONFIG_AIRPLAY_I2S_KEEP_RUNNING), otherwise stop I2S
-       * (clocks halted). A DMA fault always stops I2S: only a disable resets
+       * clocks running (CONFIG_AIRPLAY_USB_KEEP_RUNNING), otherwise stop output
+       * (clocks halted). A DMA fault always stops output: only a disable resets
        * the tag bookkeeping. */
       if (dma_fault ||
           !playout_keep_running_stop("pause/FLUSH/track change", &idle_zeros)) {
@@ -3259,7 +3259,7 @@ static void ap2_playout_task(void *arg) {
 
     /* Acknowledge a hard boundary only after both pending control requests
      * have been consumed and the local state machine is stopped. This keeps
-     * all I2S driver ownership on this task while giving RTSP a deterministic
+     * all output driver ownership on this task while giving RTSP a deterministic
      * hand-off point before a new codec stream is started. */
     const uint32_t quiesce_req =
         __atomic_load_n(&s.playout_quiesce_req, __ATOMIC_ACQUIRE);
@@ -3277,7 +3277,7 @@ static void ap2_playout_task(void *arg) {
             __atomic_load_n(&s.playout_quiesce_ack, __ATOMIC_RELAXED) &&
         state == PLAYOUT_STOPPED &&
         !audio_playout_is_enabled() &&
-        !__atomic_load_n(&s.i2s_flush_requested, __ATOMIC_ACQUIRE) &&
+        !__atomic_load_n(&s.out_flush_requested, __ATOMIC_ACQUIRE) &&
         !__atomic_load_n(&s.playout_servo_reset_requested, __ATOMIC_ACQUIRE)) {
       __atomic_store_n(&s.playout_quiesce_ack, quiesce_req, __ATOMIC_RELEASE);
     }
@@ -3291,7 +3291,7 @@ static void ap2_playout_task(void *arg) {
       vTaskDelay(1);
       continue;
     }
-    process_i2s_completions(&snap);
+    process_completions(&snap);
 
     uint32_t desired_rtp = 0;
     bool timeline_ok = false;
@@ -3301,7 +3301,7 @@ static void ap2_playout_task(void *arg) {
     }
 
     if (!timeline_ok) {
-#if CONFIG_AIRPLAY_I2S_KEEP_RUNNING
+#if CONFIG_AIRPLAY_USB_KEEP_RUNNING
       if (state == PLAYOUT_STOPPED && idle_zeros && audio_playout_is_enabled()) {
         /* Stopped with the clocks running (the DMA was silenced by the
          * stop): keep every descriptor fed with tagged zeros, an EOF without
@@ -3319,7 +3319,7 @@ static void ap2_playout_task(void *arg) {
       }
 #endif
       /* Pause, FLUSH, track change, lost clock: silence the DMA and keep the
-       * clocks running (CONFIG_AIRPLAY_I2S_KEEP_RUNNING), otherwise stop I2S
+       * clocks running (CONFIG_AIRPLAY_USB_KEEP_RUNNING), otherwise stop output
        * now (clocks halted). */
       if (audio_playout_is_enabled()) {
         const char *why = !snap.playing ? "not playing (pause/FLUSH/track change)"
@@ -3351,7 +3351,7 @@ static void ap2_playout_task(void *arg) {
     }
 
     /* Resync (Shairport resync_threshold semantics). SYNC < 0: late, drop
-     * the late audio by skipping the cursor forward by the error (I2S keeps
+     * the late audio by skipping the cursor forward by the error (output keeps
      * running). SYNC > 0: early, re-prime and wait for the presentation
      * point. */
     if (state == PLAYOUT_RUNNING && s.output_sync.valid &&
@@ -3432,7 +3432,7 @@ static void ap2_playout_task(void *arg) {
         /* Keep the clocks: the running DMA plays zeros until the aligned
          * first block. */
         if (!idle_zeros) {
-          aevt_post(AEVT_I2S_IDLE, flush_reason, (int32_t)snap.generation, 0, 0, 0);
+          aevt_post(AEVT_OUT_IDLE, flush_reason, (int32_t)snap.generation, 0, 0, 0);
           idle_zeros = true;
         }
       } else {
@@ -3446,7 +3446,7 @@ static void ap2_playout_task(void *arg) {
     }
 
     if (state == PLAYOUT_PRIMING && warm_prime) {
-      /* WARM PRIME: I2S is running (zeros). Same alignment as the cold
+      /* WARM PRIME: output is running (zeros). Same alignment as the cold
        * prime, on the live DMA: queue a silent probe P and one more silent
        * block S; P's EOF timestamp is the exact start of S, so the block
        * written right after it starts one block later. */
@@ -3458,7 +3458,7 @@ static void ap2_playout_task(void *arg) {
       /* The first real block starts after the probe, i.e. after up to every
        * queued descriptor: check PCM from there. */
       if (!pcm_fifo_has_range(s.pcm_fifo,
-                              desired_rtp + (AUDIO_PLAYOUT_DMA_BLOCKS + 1U) *
+                              desired_rtp + (AUDIO_PLAYOUT_BLOCKS + 1U) *
                                                 AUDIO_PLAYOUT_FRAMES,
                               guard_frames, snap.pcm_generation)) {
         /* Not enough PCM yet: more zeros, one batch per wake. */
@@ -3528,7 +3528,7 @@ static void ap2_playout_task(void *arg) {
           align_snap.generation == snap.generation &&
           (snap.stream_type != AUDIO_STREAM_BUFFERED ||
            align_snap.media_revision == snap.media_revision) &&
-          !__atomic_load_n(&s.i2s_flush_requested, __ATOMIC_ACQUIRE) &&
+          !__atomic_load_n(&s.out_flush_requested, __ATOMIC_ACQUIRE) &&
           timing_clock_ready(&align_snap) &&
           (snap.stream_type != AUDIO_STREAM_REALTIME ||
            (align_snap.anchor_clock_id == snap.anchor_clock_id &&
@@ -3628,7 +3628,7 @@ static void ap2_playout_task(void *arg) {
       }
 
       bool preload_ok = true;
-      for (uint32_t k = 0; k < AUDIO_PLAYOUT_DMA_BLOCKS && preload_ok; ++k) {
+      for (uint32_t k = 0; k < AUDIO_PLAYOUT_BLOCKS && preload_ok; ++k) {
         preload_ok = audio_playout_preload_tagged(
                          silence, AUDIO_PLAYOUT_FRAMES,
                          silence_rtp + k * AUDIO_PLAYOUT_FRAMES, 0U) == ESP_OK;
@@ -3649,7 +3649,7 @@ static void ap2_playout_task(void *arg) {
           after_wait.generation != snap.generation ||
           (snap.stream_type == AUDIO_STREAM_BUFFERED &&
            after_wait.media_revision != snap.media_revision) ||
-          __atomic_load_n(&s.i2s_flush_requested, __ATOMIC_ACQUIRE) ||
+          __atomic_load_n(&s.out_flush_requested, __ATOMIC_ACQUIRE) ||
           !timing_clock_ready(&after_wait) ||
           (snap.stream_type == AUDIO_STREAM_REALTIME &&
            (after_wait.anchor_clock_id != snap.anchor_clock_id ||
@@ -3670,7 +3670,7 @@ static void ap2_playout_task(void *arg) {
 
       /* Wait for EOF of the first silent block. The other silent descriptors
        * are still queued, leaving several blocks to calculate the exact RTP
-       * sample for the first real block and queue it without stopping I2S. */
+       * sample for the first real block and queue it without stopping output. */
       const int64_t align_deadline = esp_timer_get_time() + AP2_START_ALIGN_TIMEOUT_US;
       audio_playout_completion_t probe_done;
       bool have_probe = false;
@@ -3696,7 +3696,7 @@ static void ap2_playout_task(void *arg) {
       /* Convert the measured EOF edge into the stream presentation clock.
        * For realtime ALAC this stays as the ISR's ESP-local timestamp; AAC
        * keeps the original local+PTP-offset conversion. The first real block
-       * starts AUDIO_PLAYOUT_DMA_BLOCKS - 1 blocks after the first silent EOF:
+       * starts AUDIO_PLAYOUT_BLOCKS - 1 blocks after the first silent EOF:
        * the remaining silent blocks are queued in front of it. */
       const int64_t probe_done_time_ns = completion_presentation_ns(&snap, &probe_done);
       int64_t rate_scale_ppm = 1000000LL + (int64_t)servo_ppm;
@@ -3708,11 +3708,11 @@ static void ap2_playout_task(void *arg) {
       uint64_t real_boundary_time_ns =
           probe_done_time_ns > 0
               ? (uint64_t)probe_done_time_ns +
-                    (uint64_t)(AUDIO_PLAYOUT_DMA_BLOCKS - 1U) * block_ns
+                    (uint64_t)(AUDIO_PLAYOUT_BLOCKS - 1U) * block_ns
               : silence_start_time_ns +
-                    (uint64_t)AUDIO_PLAYOUT_DMA_BLOCKS * block_ns;
+                    (uint64_t)AUDIO_PLAYOUT_BLOCKS * block_ns;
 
-      /* Round the measured physical I2S boundary to the nearest RTP sample.
+      /* Round the measured physical output boundary to the nearest RTP sample.
        * This keeps startup alignment resolution at one sample (22.68 us at
        * 44.1 kHz) without a diagnostic/manual presentation offset. */
       const uint64_t half_sample_ns = 500000000ULL / (uint64_t)sr;
@@ -3734,7 +3734,7 @@ static void ap2_playout_task(void *arg) {
           align_snap.generation != snap.generation ||
           (snap.stream_type == AUDIO_STREAM_BUFFERED &&
            align_snap.media_revision != snap.media_revision) ||
-          __atomic_load_n(&s.i2s_flush_requested, __ATOMIC_ACQUIRE) ||
+          __atomic_load_n(&s.out_flush_requested, __ATOMIC_ACQUIRE) ||
           !timing_clock_ready(&align_snap) ||
           (snap.stream_type == AUDIO_STREAM_REALTIME &&
            (align_snap.anchor_clock_id != snap.anchor_clock_id ||
@@ -3780,7 +3780,7 @@ static void ap2_playout_task(void *arg) {
           commit_snap.generation != snap.generation ||
           (snap.stream_type == AUDIO_STREAM_BUFFERED &&
            commit_snap.media_revision != snap.media_revision) ||
-          __atomic_load_n(&s.i2s_flush_requested, __ATOMIC_ACQUIRE) ||
+          __atomic_load_n(&s.out_flush_requested, __ATOMIC_ACQUIRE) ||
           __atomic_load_n(&s.playout_servo_reset_requested, __ATOMIC_ACQUIRE) ||
           !timing_clock_ready(&commit_snap) ||
           (snap.stream_type == AUDIO_STREAM_REALTIME &&
@@ -3846,10 +3846,10 @@ static void ap2_playout_task(void *arg) {
     }
     if (!have_pcm) {
       /* A stop (FLUSH, track change) may have cleared the PCM just now. Do
-       * not send that gap as silence while I2S still runs: stop I2S first
+       * not send that gap as silence while output still runs: stop output first
        * (top of the loop). A real underrun while playing has no stop
        * request and is still played as silence. */
-      if (__atomic_load_n(&s.i2s_flush_requested, __ATOMIC_ACQUIRE) ||
+      if (__atomic_load_n(&s.out_flush_requested, __ATOMIC_ACQUIRE) ||
           __atomic_load_n(&s.playout_servo_reset_requested, __ATOMIC_ACQUIRE))
         continue;
       memset(block, 0, AUDIO_PLAYOUT_FRAMES * 2U * sizeof(float));
@@ -3874,7 +3874,7 @@ static void ap2_playout_task(void *arg) {
 
     const esp_err_t write_err = playout_write(
         out_block, AUDIO_PLAYOUT_FRAMES, cursor_rtp, snap.generation);
-    /* A clock retune decided by the servo: one register write, I2S and the
+    /* A clock retune decided by the servo: one register write, output and the
      * DMA keep running. */
     if (write_err == ESP_OK && retune_pending) {
       retune_pending = false;
@@ -3906,17 +3906,17 @@ static void ap2_playout_task(void *arg) {
       }
     }
 #endif
-    process_i2s_completions(&snap);
+    process_completions(&snap);
 
     /* PID clock servo.
      *
      * Sign convention from tagged DMA EOF:
-     *   SYNC < 0 : ESP is late  -> positive ppm (speed I2S up)
+     *   SYNC < 0 : ESP is late  -> positive ppm (speed output up)
      *   SYNC > 0 : ESP is early -> negative pressure on ppm
      *
      * The PID math and the clock retune run every 1 s. A retune is a live
      * write of the fractional divider, dithered per block so every integer
-     * ppm is exact on average; I2S and the DMA/tag chronology keep running.
+     * ppm is exact on average; output and the DMA/tag chronology keep running.
      * +/-1 ms is deliberately treated as GOOD: once there and
      * phase velocity is modest, the PID stops acting and a slow centring loop
      * (AP2_CENTER_*) steers towards 0 ms with at most one small step
@@ -4259,7 +4259,7 @@ esp_err_t audio_receiver_init(void) {
   pcm_fifo_set_generation(s.pcm_fifo, s.buffered_pcm_generation);
   pcm_rtp_ring_set_generation(s.realtime_stage_ring, s.generation);
 
-  ESP_RETURN_ON_ERROR(audio_playout_init(), TAG, "I2S playout init failed");
+  ESP_RETURN_ON_ERROR(audio_playout_init(), TAG, "USB playout init failed");
   __atomic_store_n(&s.engine_running, true, __ATOMIC_RELEASE);
   if (!s.status_task &&
       xTaskCreatePinnedToCoreWithCaps(
@@ -4415,7 +4415,7 @@ bool audio_receiver_is_idle(void) {
           __atomic_load_n(&s.realtime_stage_idle, __ATOMIC_ACQUIRE)) &&
          __atomic_load_n(&s.playout_quiesce_req, __ATOMIC_ACQUIRE) ==
              __atomic_load_n(&s.playout_quiesce_ack, __ATOMIC_ACQUIRE) &&
-         !__atomic_load_n(&s.i2s_flush_requested, __ATOMIC_ACQUIRE) &&
+         !__atomic_load_n(&s.out_flush_requested, __ATOMIC_ACQUIRE) &&
          !__atomic_load_n(&s.playout_servo_reset_requested, __ATOMIC_ACQUIRE);
 }
 
@@ -4432,7 +4432,7 @@ void audio_receiver_set_format(const audio_format_t *f) {
     s.format_generation = 1;
   }
   if (f->sample_rate == 44100 || f->sample_rate == 48000) {
-    __atomic_store_n(&s.i2s_rate_wanted, (uint32_t)f->sample_rate,
+    __atomic_store_n(&s.out_rate_wanted, (uint32_t)f->sample_rate,
                      __ATOMIC_RELEASE);
   }
   taskEXIT_CRITICAL(&s.state_mux);
@@ -4548,13 +4548,13 @@ esp_err_t audio_receiver_start_stream(uint16_t data_port, uint16_t control_port,
   const uint32_t quiesce_ack =
       __atomic_load_n(&s.playout_quiesce_ack, __ATOMIC_ACQUIRE);
   if (quiesce_req != quiesce_ack ||
-      __atomic_load_n(&s.i2s_flush_requested, __ATOMIC_ACQUIRE) ||
+      __atomic_load_n(&s.out_flush_requested, __ATOMIC_ACQUIRE) ||
       __atomic_load_n(&s.playout_servo_reset_requested, __ATOMIC_ACQUIRE)) {
     ESP_LOGE(TAG,
              "audio start refused: previous playout boundary not quiesced "
              "req=%" PRIu32 " ack=%" PRIu32 " flush=%d servoReset=%d",
              quiesce_req, quiesce_ack,
-             __atomic_load_n(&s.i2s_flush_requested, __ATOMIC_ACQUIRE) ? 1 : 0,
+             __atomic_load_n(&s.out_flush_requested, __ATOMIC_ACQUIRE) ? 1 : 0,
              __atomic_load_n(&s.playout_servo_reset_requested,
                              __ATOMIC_ACQUIRE) ? 1 : 0);
     return ESP_ERR_INVALID_STATE;
@@ -4676,15 +4676,15 @@ void audio_receiver_stop(void) {
       __atomic_add_fetch(&s.playout_quiesce_req, 1U, __ATOMIC_ACQ_REL);
 
   /* This is a hard boundary in execution too: do not let the next RTSP SETUP
-   * overtake the Core1 I2S flush/reset. The wait is normally only a few milliseconds and is bounded
-   * so a genuine I2S stall is surfaced rather than hanging the control task. */
+   * overtake the Core1 output flush/reset. The wait is normally only a few milliseconds and is bounded
+   * so a genuine output stall is surfaced rather than hanging the control task. */
   if (!wait_playout_quiesced(quiesce_request, 250U)) {
     ESP_LOGE(TAG,
              "PLAYOUT quiesce timeout req=%" PRIu32 " ack=%" PRIu32
              " flush=%d servoReset=%d",
              quiesce_request,
              __atomic_load_n(&s.playout_quiesce_ack, __ATOMIC_ACQUIRE),
-             __atomic_load_n(&s.i2s_flush_requested, __ATOMIC_ACQUIRE) ? 1 : 0,
+             __atomic_load_n(&s.out_flush_requested, __ATOMIC_ACQUIRE) ? 1 : 0,
              __atomic_load_n(&s.playout_servo_reset_requested,
                              __ATOMIC_ACQUIRE) ? 1 : 0);
   }
@@ -4799,7 +4799,7 @@ void audio_receiver_realtime_flush_to_rtp(uint32_t flush_rtp) {
    * the validated RTP<->presentation map. The normal playout task re-primes
    * against the same sender timeline and waits until desired_rtp reaches
    * flush_rtp. */
-  __atomic_store_n(&s.i2s_flush_requested, true, __ATOMIC_RELEASE);
+  __atomic_store_n(&s.out_flush_requested, true, __ATOMIC_RELEASE);
   media_control_wake();
   if (old_cursor_valid) {
     AP_LOGI(TAG,
@@ -4878,9 +4878,9 @@ void audio_receiver_set_immediate_flush(uint32_t until_seq, uint32_t until_ts) {
   s.playing = false;
   taskEXIT_CRITICAL(&s.state_mux);
   status_invalidate_sync();
-  /* Stop I2S first: request the stop before the PCM is invalidated, so the
+  /* Stop output first: request the stop before the PCM is invalidated, so the
    * playout task sees it before it can find the emptied store. */
-  __atomic_store_n(&s.i2s_flush_requested, true, __ATOMIC_RELEASE);
+  __atomic_store_n(&s.out_flush_requested, true, __ATOMIC_RELEASE);
   /* Must happen here, not on a sampled playing->stopped transition. Rapid
    * FLUSH/anchor/resume can otherwise bypass the consumer's old PCM reset. */
   (void)reset_buffered_pcm_store();
@@ -4924,7 +4924,7 @@ esp_err_t audio_receiver_set_output_latency_us(int32_t us, bool persist) {
   if (delta >= 500 && __atomic_load_n(&s.engine_running, __ATOMIC_ACQUIRE)) {
     /* A larger shift is applied like a resync: stop and re-prime at the new
      * presentation point (brief silence). Small shifts go through the servo. */
-    __atomic_store_n(&s.i2s_flush_requested, true, __ATOMIC_RELEASE);
+    __atomic_store_n(&s.out_flush_requested, true, __ATOMIC_RELEASE);
     media_control_wake();
   }
   AP_LOGI(TAG, "OUTPUT LATENCY %+ld us (was %+ld us)%s", (long)us, (long)old,
@@ -4942,7 +4942,7 @@ esp_err_t audio_receiver_measure_output_latency(latency_cal_result_t *res,
   return ESP_ERR_NOT_SUPPORTED;
 #else
   /* The caller must have released the engine (like the Wi-Fi scan): no
-   * playout task may own I2S while the test plays. */
+   * playout task may own output while the test plays. */
   if (__atomic_load_n(&s.engine_running, __ATOMIC_ACQUIRE) || s.playout_task) {
     res->error = "AirPlay engine still running (release it first)";
     return ESP_ERR_INVALID_STATE;
@@ -4959,7 +4959,7 @@ esp_err_t audio_receiver_measure_output_latency(latency_cal_result_t *res,
   }
   esp_err_t err = audio_playout_init(); /* no-op when already initialised */
   if (err != ESP_OK) {
-    res->error = "I2S not available";
+    res->error = "audio output not available";
     __atomic_store_n(&s_cal_busy, false, __ATOMIC_RELEASE);
     return err;
   }
@@ -4986,7 +4986,7 @@ esp_err_t audio_receiver_measure_output_latency(latency_cal_result_t *res,
       latency_cal_capture_finish(s_cal.emit_us, 0, &dummy);
       res->error = play == ESP_ERR_NO_MEM
                        ? "not enough memory for the test signal"
-                       : "I2S test playback failed";
+                       : "audio output test playback failed";
       err = play;
     }
   }

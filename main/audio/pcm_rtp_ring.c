@@ -29,7 +29,7 @@ typedef struct {
 } pcm_slot_tag_t;
 
 struct pcm_rtp_ring {
-  SemaphoreHandle_t writer_mutex; /* writers/control only; I2S reads never lock */
+  SemaphoreHandle_t writer_mutex; /* writers/control only; output reads never lock */
   int16_t *pcm;
   bool owns_pcm;
   pcm_slot_tag_t *tags;

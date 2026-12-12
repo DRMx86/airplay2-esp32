@@ -9,9 +9,9 @@
  * there is no clipping or requantisation anywhere in between.
  *
  * The one and only conversion with saturation is the last step before DMA:
- * float -> signed 32-bit, full scale 2^31, sent in 32-bit I2S slots (32-bit
- * data width, 64 BCLK per stereo frame). Nothing is rounded to 24 bits: the
- * DAC takes as many MSBs as it has (I2S is MSB first).
+ * float -> signed 32-bit, full scale 2^31, queued as 32-bit samples. Nothing is
+ * rounded to 24 bits here: audio_playout.c sends the DAC as many of the most
+ * significant bits as its USB alt-setting has (32, 24 or 16, left-justified).
  *
  * At unity gain with EQ and loudness off the chain is bit-exact: a 16-bit
  * sample x arrives at the DAC as exactly x << 16.
@@ -22,7 +22,7 @@
 #include <stdint.h>
 #include <string.h>
 
-/* One I2S slot value: signed 32-bit, full scale 2^31. */
+/* One output sample: signed 32-bit, full scale 2^31. */
 typedef int32_t audio_out_sample_t;
 
 #define AUDIO_PCM16_TO_FLOAT (1.0f / 32768.0f)
@@ -60,7 +60,7 @@ static inline int32_t audio_out_from_float(float x) {
   return 0; /* NaN */
 }
 
-/* Convert a float block to 32-bit slots in place and return it as the I2S
+/* Convert a float block to 32-bit slots in place and return it as the output
  * block (same memory, same 4 bytes per sample). The int32 results are stored
  * through a may_alias type, so the compiler knows each store may overwrite
  * floats of the block: no strict-aliasing problem, and one load plus one

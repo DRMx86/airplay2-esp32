@@ -60,7 +60,7 @@ set: without it the other options do not exist.
   `RTSP_EVENT_DISCONNECTED` when it is lost, and `RTSP_EVENT_PLAYING` /
   `RTSP_EVENT_PAUSED` when the Gateway says so.
 - `led_audio_feed()` is called by the speaker's audio output task (core 1,
-  a high priority) after each I2S write that succeeded: 480 frames (10 ms
+  a high priority) after each output write that succeeded: 480 frames (10 ms
   at 48 kHz, 10.9 ms at 44.1 kHz) of two `int32_t` slots, left then
   right; the 16-bit sample is the top 16 bits of a slot (`slot >> 16`,
   arithmetic). It must return at once: no waiting on a lock another task
