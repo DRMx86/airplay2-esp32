@@ -42,7 +42,9 @@ one for the office and a stereo pair for the living room.
   with the stream, so nothing is resampled.
 - 🎛️ **Web interface**: 2 × 24-band parametric EQ / active crossover,
   loudness, stereo / mono / left / right routing, output latency with a wired
-  measurement, Wi-Fi, firmware updates over Wi-Fi, live logs.
+  measurement, Wi-Fi, firmware updates over Wi-Fi, live logs, and a status LED
+  on the main page showing which USB DAC is connected (green with its name,
+  red when none).
 - 🔌 **Extras**: amplifier power switching, an RGB VU LED and optional
   hardware buttons (play/pause, next, previous, volume).
 
