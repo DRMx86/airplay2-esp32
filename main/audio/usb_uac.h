@@ -32,6 +32,10 @@
 /* Largest packet we ever send: 48 kHz plus the +-500 ppm servo range needs 49
  * frames. Devices whose endpoint cannot carry this are rejected. */
 #define USB_UAC_MAX_PKT_FRAMES 49U
+/* Smallest endpoint accepted: one 1 ms packet at 48 kHz. A dongle that
+ * advertises exactly 48 frames (192 bytes at 16 bit) is fine; packets are
+ * clamped to what the endpoint allows. */
+#define USB_UAC_MIN_PKT_FRAMES 48U
 
 typedef struct {
   /* Fill one transfer (USB client task, must not block). data is the payload

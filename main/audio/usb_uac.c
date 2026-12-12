@@ -155,12 +155,12 @@ static bool find_speaker_altsetting(const usb_config_desc_t *cfg) {
                is_out, mps);
       if (is_iso && is_out && as_channels == 2 && as_subslot >= 2 &&
           as_subslot <= 4 &&
-          mps >= USB_UAC_MAX_PKT_FRAMES * 2U * (unsigned)as_subslot) {
+          mps >= USB_UAC_MIN_PKT_FRAMES * 2U * (unsigned)as_subslot) {
         const int bits = as_bits > 32 ? 32 : as_bits;
-        /* More bits win (the playout chain is 32-bit); on a tie the
-         * smaller slot, which uses less of the 12 Mbit/s bus. */
-        const bool better = !found || bits > s_out_bits ||
-                            (bits == s_out_bits && as_subslot < s_out_subslot);
+        /* Same choice as the webradio reference: the first 16-bit alt,
+         * otherwise the first 24/32-bit one. */
+        const bool better =
+            !found || (s_out_subslot != 2 && as_subslot == 2);
         if (better) {
           s_out_iface = (uint8_t)iface;
           s_out_alt = (uint8_t)alt;
