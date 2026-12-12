@@ -28,9 +28,9 @@
  * is the fixed latency of the USB stage; the playout queue behind it is what
  * the AirPlay timing uses. */
 #define USB_UAC_NUM_URBS      4U
-#define USB_UAC_PKTS_PER_URB  4U
+#define USB_UAC_PKTS_PER_URB  8U
 /* Largest packet we ever send: 48 kHz plus the +-500 ppm servo range needs 49
- * frames. Devices whose endpoint cannot carry this are rejected. */
+ * frames; an endpoint that carries less is used with clamped packets. */
 #define USB_UAC_MAX_PKT_FRAMES 49U
 /* Smallest endpoint accepted: one 1 ms packet at 48 kHz. A dongle that
  * advertises exactly 48 frames (192 bytes at 16 bit) is fine; packets are
