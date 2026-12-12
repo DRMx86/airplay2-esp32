@@ -56,6 +56,7 @@ static volatile uint8_t s_pending_addr;
 static volatile uint32_t s_xfer_err, s_pkt_err, s_starved;
 
 bool usb_uac_streaming(void) { return s_streaming; }
+bool usb_uac_rate_tunable(void) { return !(s_streaming && s_out_sync == 3); }
 uint32_t usb_uac_subslot(void) { return s_out_subslot; }
 uint32_t usb_uac_max_pkt_frames(void) {
   const uint32_t by_mps = s_out_mps / (2U * s_out_subslot);

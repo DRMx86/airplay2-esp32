@@ -59,6 +59,12 @@ typedef struct {
 esp_err_t usb_uac_start(const usb_uac_cbs_t *cbs);
 
 bool usb_uac_streaming(void);
+/* False while streaming to a SYNCHRONOUS endpoint (sync type 3): its sample
+ * clock is locked to the USB frame clock, so it always consumes the nominal
+ * rate and extra frames sent for rate tuning would overflow it (crackle). The
+ * packets then carry the nominal rate, as in the AirPlay-to-USB-Audio
+ * reference. Adaptive and async endpoints follow the tuned packet sizes. */
+bool usb_uac_rate_tunable(void);
 /* Valid while streaming. */
 uint32_t usb_uac_subslot(void);       /* bytes per sample on the wire: 2, 3, 4 */
 uint32_t usb_uac_max_pkt_frames(void);/* frames one packet can carry */
