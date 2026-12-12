@@ -253,6 +253,39 @@ menu "AirPlay Logs and Diagnostics"
         default n
 endmenu
 
+menu "PSRAM Buffer Sizes"
+
+    config AIRPLAY_PCM_FIFO_FRAMES_LOG2
+        int "PCM FIFO size, log2 of frames (float stereo)"
+        range 15 17
+        default 17
+        help
+            2^17 frames = 2.97 s / 1 MiB, 2^16 = 1.49 s / 512 KiB,
+            2^15 = 0.74 s / 256 KiB. The decoder keeps about 0.95 s in the
+            FIFO, so 16 is the smallest value with margin.
+
+    config AIRPLAY_BUFFERED_STORE_KB
+        int "Shared codec workspace / buffered raw FIFO (KiB)"
+        range 768 6144
+        default 6144
+        help
+            Raw AirPlay 2 buffered TCP FIFO. The same memory holds the
+            realtime ALAC staging ring and packet pools, so it must be at
+            least their sum (about 810 KiB with the default staging ring and
+            the reduced pools; the receiver logs an error if too small).
+
+    config AIRPLAY_RT_DATA_POOL_SLOTS
+        int "Realtime ALAC data packet pool slots (8 KiB each)"
+        range 8 64
+        default 64
+
+    config AIRPLAY_RT_RTX_POOL_SLOTS
+        int "Realtime ALAC retransmit packet pool slots (8 KiB each)"
+        range 4 32
+        default 32
+
+endmenu
+
 menu "USB DAC Output"
     config AIRPLAY_USB_TASK_CORE
         int "Core for the USB host tasks"

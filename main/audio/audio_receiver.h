@@ -8,11 +8,14 @@
 
 /* Raw AirPlay-2 buffered TCP FIFO. The receiver stores bytes exactly in TCP
  * order; framing and FLUSH interpretation belong to the sequential consumer. */
-#define AP2_BUFFERED_AUDIO_BUFFER_REQUEST_BYTES (6U * 1024U * 1024U)
+#include "sdkconfig.h"
+#define AP2_BUFFERED_AUDIO_BUFFER_REQUEST_BYTES \
+  ((uint32_t)CONFIG_AIRPLAY_BUFFERED_STORE_KB * 1024U)
 
 /* AirPlay type-103 capacity advertised to the sender. Keep this equal to the
  * physical 6 MiB raw FIFO so normal TCP backpressure bounds sender preload. */
-#define AP2_BUFFERED_AUDIO_ADVERTISED_BYTES (6U * 1024U * 1024U)
+#define AP2_BUFFERED_AUDIO_ADVERTISED_BYTES \
+  ((uint32_t)CONFIG_AIRPLAY_BUFFERED_STORE_KB * 1024U)
 
 /* AirPlay 2 audio receiver: buffered AAC/ALAC plus realtime ALAC. */
 typedef struct {

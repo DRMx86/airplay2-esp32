@@ -1,5 +1,7 @@
 #include "realtime_receiver.h"
 
+#include "sdkconfig.h"
+
 #include <arpa/inet.h>
 #include <errno.h>
 #include <inttypes.h>
@@ -38,8 +40,8 @@
 #define RT_RESEND_PRIORITY        6
 #define RT_TASK_CORE              0
 
-#define RT_DATA_POOL_SLOTS        64U
-#define RT_RTX_POOL_SLOTS         32U
+#define RT_DATA_POOL_SLOTS        ((uint32_t)CONFIG_AIRPLAY_RT_DATA_POOL_SLOTS)
+#define RT_RTX_POOL_SLOTS         ((uint32_t)CONFIG_AIRPLAY_RT_RTX_POOL_SLOTS)
 #define RT_WORK_QUEUE_SLOTS       96U
 #define RT_RESEND_EVENT_SLOTS     512U
 #define RT_SEEN_SLOTS             1024U

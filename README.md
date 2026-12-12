@@ -14,10 +14,10 @@
 > [!NOTE]
 > **This is a fork** ([`DRMx86/airplay2-esp32`](https://github.com/DRMx86/airplay2-esp32))
 > of [Kristian8606/airplay-esp32](https://github.com/Kristian8606/airplay-esp32),
-> set up for the **ESP32-S3 N16R8** (16 MB flash, 8 MB PSRAM). **This branch
-> (`airplay-to-usb-uac-n16r8`) outputs to a USB DAC dongle** (USB Audio Class
+> set up for the **ESP32-S3 N8R2** (8 MB flash, 2 MB quad PSRAM). **This branch
+> (`airplay-to-usb-uac-n8r2`) outputs to a USB DAC dongle** (USB Audio Class
 > 1.0 / 2.0) on the S3's native USB port instead of an I2S DAC; the I2S version
-> lives on the `n16r8-i2s-ci` branch. A GitHub Actions workflow builds the
+> lives on the `n16r8-i2s-ci` branch, the N16R8 USB version on `airplay-to-usb-uac-n16r8`. **The 2 MB PSRAM is tight: the buffers are reduced (see below) and this build has not been run on hardware.** A GitHub Actions workflow builds the
 > firmware (see [Prebuilt firmware (GitHub Actions)](#prebuilt-firmware-github-actions)).
 > The USB host code is derived from the `webradio-to-USB-Audio` branch of
 > [DRMx86/AirPlay-to-USB-Audio](https://github.com/DRMx86/AirPlay-to-USB-Audio).
@@ -132,7 +132,7 @@ configured under **AirPlay Receiver** in `idf.py menuconfig`.
 
 | Part | Notes |
 |---|---|
-| **ESP32-S3 board with 16 MB flash and 8 MB PSRAM** (**N16R8**), e.g. ESP32-S3-DevKitC-1 N16R8 | PSRAM is required: the stream buffer alone takes 6 MB. Boards without PSRAM (or with 2 MB) will not work. The N16R8 uses **octal** PSRAM, so GPIO 35, 36 and 37 are not available for other uses. An N8R8 also works if you set the flash size to 8 MB in `menuconfig`. |
+| **ESP32-S3 board with 8 MB flash and 2 MB PSRAM** (**N8R2**), e.g. ESP32-S3-DevKitC-1 N8R2 | The N8R2 uses **quad** PSRAM (GPIO 35-37 stay free). 2 MB is enough only with the reduced buffers of this branch (set in `sdkconfig.defaults.esp32s3`, menu *PSRAM Buffer Sizes*). Boards with 8 MB octal PSRAM should use the N16R8 branch. |
 | **Audio output**: a **USB DAC dongle** | Any USB Audio Class 1.0 or 2.0 DAC / headphone adapter / sound card with **stereo PCM output** that works at **full speed (12 Mbit/s)** and takes 44.1 and 48 kHz. The ESP32-S3 is the USB *host*, so it needs a USB-C OTG adapter (or an A-to-C cable) on the **native USB port** (GPIO 19/20), and **5 V on VBUS** for the dongle (see [Assembly and wiring](#assembly-and-wiring)). High-speed-only UAC 2.0 devices do not work. |
 | **Analogue amplifier**, if the DAC has no amplifier | Any size: mini (PAM8403, 2 × 3 W), medium or powerful (TPA3110 / TPA3116, TDA7498…), one- or two-channel. A dongle with a headphone output can also drive powered speakers directly. |
 | **Speaker(s)**, 4–8 Ω | One full-range driver, a stereo pair, or a woofer + tweeter pair (see [Option B](#option-b--dac--any-amplifier)). |
@@ -223,17 +223,17 @@ amplifier (the signal ground).
 
 ## Prebuilt firmware (GitHub Actions)
 
-The workflow [`.github/workflows/drmx86-esp32s3-n16r8-usb-uac-build.yml`](.github/workflows/drmx86-esp32s3-n16r8-usb-uac-build.yml)
-builds the firmware with ESP-IDF v6.1 for `esp32s3` (N16R8 settings, USB DAC
+The workflow [`.github/workflows/drmx86-esp32s3-n8r2-usb-uac-build.yml`](.github/workflows/drmx86-esp32s3-n8r2-usb-uac-build.yml)
+builds the firmware with ESP-IDF v6.1 for `esp32s3` (N8R2 settings, USB DAC
 output) on every push to this branch and tag `usb-uac-v*`, and can be started
 by hand from the **Actions** tab (**Run workflow**).
 
-Each run uploads an artifact `airplay2-esp32-usb-uac-<version>-esp32s3-n16r8`:
+Each run uploads an artifact `airplay2-esp32-usb-uac-<version>-esp32s3-n8r2`:
 
 | File | Use |
 |---|---|
-| `airplay2-esp32-usb-uac_<version>_esp32s3_n16r8_merged.bin` | complete image for a first flash at offset `0x0` (bootloader, partition table and app) |
-| `airplay2-esp32-usb-uac_<version>_esp32s3_n16r8_app-ota.bin` | app only, for **Firmware Update** in the web interface; keeps the saved Wi-Fi, name and EQ |
+| `airplay2-esp32-usb-uac_<version>_esp32s3_n8r2_merged.bin` | complete image for a first flash at offset `0x0` (bootloader, partition table and app) |
+| `airplay2-esp32-usb-uac_<version>_esp32s3_n8r2_app-ota.bin` | app only, for **Firmware Update** in the web interface; keeps the saved Wi-Fi, name and EQ |
 | `bootloader.bin`, `partition-table.bin`, `ota_data_initial.bin`, `flasher_args.json` | separate parts, if you flash them yourself |
 | `SHA256SUMS.txt` | checksums |
 
@@ -244,7 +244,7 @@ First flash of the merged image (use `esptool` v4 or later) through the
 **UART** port:
 
 ```bash
-esptool.py --chip esp32s3 -p PORT write_flash 0x0 airplay2-esp32-usb-uac_<version>_esp32s3_n16r8_merged.bin
+esptool.py --chip esp32s3 -p PORT write_flash 0x0 airplay2-esp32-usb-uac_<version>_esp32s3_n8r2_merged.bin
 ```
 
 ## Build
@@ -477,10 +477,12 @@ leaves every speaker at the same moment.
 
 | | |
 |---|---|
-| Compressed stream buffer | 6 MB in PSRAM |
+| Compressed stream buffer | 896 KiB in PSRAM (shared with the ALAC staging ring and packet pools; 6 MB on the N16R8 branch) |
+| PCM FIFO | 512 KiB in PSRAM (1.5 s; 1 MiB on the N16R8 branch) |
+| Realtime ALAC packet pools | 24 + 12 slots (64 + 32 on the N16R8 branch): fewer packets can be buffered or re-requested on a lossy Wi-Fi |
 | Decoded audio ahead of the output | ~850 ms |
 | Decode task stack | 20 KiB in PSRAM |
-| Firmware size | ~2.0 MB of a 3 MiB app partition (two partitions for OTA) |
+| Firmware size | ~2.0 MB of a 3 MiB app partition; the partition table fits the 8 MB flash (two partitions for OTA) |
 
 | Core 0 | Core 1 |
 |---|---|

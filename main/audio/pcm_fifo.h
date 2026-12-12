@@ -39,10 +39,12 @@
  */
 
 #define PCM_FIFO_CHANNELS 2U
-/* 2^17 frames = 2.97 s at 44.1 kHz, 1 MiB of float in PSRAM: the same horizon
+/* Default 2^17 frames = 2.97 s at 44.1 kHz, 1 MiB of float in PSRAM (see
+ * CONFIG_AIRPLAY_PCM_FIFO_FRAMES_LOG2; the N8R2 branch uses 2^16): the same horizon
  * as the former RTP-addressed ring (realtime ALAC publishes up to its
  * latency). */
-#define PCM_FIFO_FRAMES (1U << 17)
+#include "sdkconfig.h"
+#define PCM_FIFO_FRAMES (1U << CONFIG_AIRPLAY_PCM_FIFO_FRAMES_LOG2)
 
 /* One stored sample. Silence (gaps, frames outside the window) is 0.0f,
  * i.e. all-zero bytes. */
