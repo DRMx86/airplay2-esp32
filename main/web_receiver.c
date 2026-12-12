@@ -10,6 +10,7 @@
 #include "airplay_log.h"
 #include "audio_eq.h"
 #include "audio_loudness.h"
+#include "audio_playout.h"
 #include "audio_receiver.h"
 #include "rtsp_remote.h"
 #include "rtsp_server.h"
@@ -42,6 +43,18 @@ static void add_latency_state(cJSON *r) {
 #else
   cJSON_AddBoolToObject(r, "measure_available", false);
 #endif
+}
+/* USB DAC dongle status for the web page: connected flag and product name. */
+static esp_err_t usb_dac_get_handler(httpd_req_t *req) {
+  char name[64] = "";
+  const bool present = audio_playout_dac_present();
+  if (present) audio_playout_get_dac_name(name, sizeof(name));
+  cJSON *r = cJSON_CreateObject();
+  cJSON_AddBoolToObject(r, "success", true);
+  cJSON_AddBoolToObject(r, "connected", present);
+  cJSON_AddStringToObject(r, "name", name);
+  web_send_json(req, r);
+  return ESP_OK;
 }
 static esp_err_t latency_get_handler(httpd_req_t *req) {
   cJSON *r = cJSON_CreateObject();
@@ -548,6 +561,7 @@ void web_role_register(httpd_handle_t server) {
   REG("/api/eq", HTTP_GET, eq_get_handler);
   REG("/api/eq", HTTP_POST, eq_post_handler);
   REG("/api/audio/mute", HTTP_POST, output_mute_post_handler);
+  REG("/api/audio/usb", HTTP_GET, usb_dac_get_handler);
   REG("/api/audio/latency", HTTP_GET, latency_get_handler);
   REG("/api/audio/latency", HTTP_POST, latency_post_handler);
   REG("/api/audio/latency/measure", HTTP_POST, latency_measure_handler);
