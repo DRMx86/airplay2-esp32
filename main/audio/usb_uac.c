@@ -623,7 +623,7 @@ static void usb_client_task(void *arg) {
   {
     uint8_t addrs[8];
     int n = 0;
-    if (usb_host_device_addr_list_fetch(sizeof(addrs), addrs, &n) == ESP_OK &&
+    if (usb_host_device_addr_list_fill(sizeof(addrs), addrs, &n) == ESP_OK &&
         n > 0 && !s_dev && !s_connect_pending) {
       ESP_LOGI(TAG, "USB device already attached (address %u)", addrs[0]);
       s_pending_addr = addrs[0];
