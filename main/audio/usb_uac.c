@@ -595,6 +595,7 @@ static void teardown_device(void) {
 static void client_event_cb(const usb_host_client_event_msg_t *msg, void *arg) {
   (void)arg;
   if (msg->event == USB_HOST_CLIENT_EVENT_NEW_DEV) {
+    ESP_LOGI(TAG, "USB device attached (address %u)", msg->new_dev.address);
     if (!s_dev && !s_connect_pending) {
       s_pending_addr = msg->new_dev.address;
       s_connect_pending = true;
@@ -617,6 +618,18 @@ static void usb_client_task(void *arg) {
     return;
   }
   ESP_LOGI(TAG, "USB host ready; waiting for a USB DAC dongle");
+  /* A device that finished enumerating before this client registered gets no
+   * NEW_DEV event: look for it explicitly. */
+  {
+    uint8_t addrs[8];
+    int n = 0;
+    if (usb_host_device_addr_list_fetch(sizeof(addrs), addrs, &n) == ESP_OK &&
+        n > 0 && !s_dev && !s_connect_pending) {
+      ESP_LOGI(TAG, "USB device already attached (address %u)", addrs[0]);
+      s_pending_addr = addrs[0];
+      s_connect_pending = true;
+    }
+  }
   while (true) usb_host_client_handle_events(s_client, portMAX_DELAY);
 }
 
@@ -624,7 +637,15 @@ static void usb_client_task(void *arg) {
  * wait while the client task keeps dispatching their completions. */
 static void usb_setup_task(void *arg) {
   (void)arg;
+  int idle_ms = 0;
   while (true) {
+    if (!s_dev && !s_connect_pending && !s_disconnect_pending) {
+      idle_ms += 20;
+      if (idle_ms == 5000 || idle_ms == 15000 || idle_ms == 60000) {
+        ESP_LOGW(TAG, "still no USB audio device after %d s (is the dongle on "
+                      "the native USB port, GPIO19/20?)", idle_ms / 1000);
+      }
+    }
     if (s_disconnect_pending) {
       s_disconnect_pending = false;
       teardown_device();
