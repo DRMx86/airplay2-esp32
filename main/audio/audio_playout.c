@@ -169,7 +169,11 @@ static void convert(const audio_out_sample_t *src, uint8_t *dst, uint32_t frames
  * fraction carried over, so 44.1 kHz is 44 frames with a 45 every tenth
  * packet and the servo's ppm is exact on average. Lock held. */
 static uint32_t next_pkt_frames(uint32_t cap) {
+#if defined(CONFIG_AIRPLAY_USB_FIXED_PACKET_RATE) && CONFIG_AIRPLAY_USB_FIXED_PACKET_RATE
+  const int32_t ppm = 0; /* test: nominal 44/45-frame pattern, like the reference */
+#else
   const int32_t ppm = __atomic_load_n(&s_ppm, __ATOMIC_RELAXED);
+#endif
   s_acc += (uint64_t)s_rate_hz * (uint64_t)(1000000 + ppm) / 1000U;
   uint32_t frames = (uint32_t)(s_acc / 1000000U);
   s_acc %= 1000000U;

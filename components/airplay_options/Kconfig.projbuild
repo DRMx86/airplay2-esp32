@@ -277,6 +277,15 @@ menu "USB DAC Output"
             start. Avoid GPIO 19/20 (the USB data lines), flash/PSRAM and
             the console pins.
 
+    config AIRPLAY_USB_FIXED_PACKET_RATE
+        bool "Test: ignore the sync servo, send nominal packet sizes"
+        default n
+        help
+            Diagnostic only. The USB packets always carry the nominal rate
+            (44/45 frames at 44.1 kHz) instead of the servo-tuned rate. Audio
+            then slowly drifts against the sender; use it to find out whether
+            a DAC's crackle comes from the tuned packet sizes.
+
     config AIRPLAY_USB_KEEP_RUNNING
         bool "Keep the USB stream running (zeros) on pause, seek and track change"
         default y
