@@ -76,6 +76,10 @@ CONFIG_HTTPD_WS_SUPPORT=y
 CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
 # Give the host controller's FIFO to periodic OUT: the isochronous audio stream.
 CONFIG_USB_HOST_HW_BUFFER_BIAS_PERIODIC_OUT=y
+# The default (256) is smaller than the configuration descriptor of many UAC
+# dongles: enumeration then fails with "Configuration descriptor larger than
+# control transfer max length". Same value as the webradio reference.
+CONFIG_USB_HOST_CONTROL_TRANSFER_MAX_SIZE=512
 
 # AAC peak limiting with RTP-compensated lookahead.
 CONFIG_AIRPLAY_AAC_FDK_LIMITER=y
