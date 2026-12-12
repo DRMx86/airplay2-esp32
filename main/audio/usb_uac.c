@@ -39,7 +39,7 @@ static volatile bool s_streaming;
 static uint8_t s_out_iface, s_out_alt, s_out_ep, s_ac_iface, s_uac_ver;
 static uint16_t s_out_mps;
 static uint8_t s_out_subslot = 2;
-static uint8_t s_out_bits;
+static uint8_t s_out_bits, s_out_sync;
 static uint8_t s_clock_ids[4];
 static int s_clock_count;
 static uint8_t s_clock_id;
@@ -169,6 +169,7 @@ static bool find_speaker_altsetting(const usb_config_desc_t *cfg) {
           s_out_mps = mps;
           s_out_subslot = (uint8_t)as_subslot;
           s_out_bits = (uint8_t)bits;
+          s_out_sync = (ep_attr >> 2) & 0x03;
           found = true;
         }
       }
@@ -643,8 +644,18 @@ static void usb_setup_task(void *arg) {
   while (true) {
     if (s_streaming) {
       static uint32_t last_x, last_p, last_s;
-      static int rep_ms;
+      static int rep_ms, sum_ms;
       rep_ms += 20;
+      sum_ms += 20;
+      if (sum_ms >= 30000) {
+        sum_ms = 0;
+        ESP_LOGI(TAG, "DAC \"%s\": UAC%u iface=%u alt=%u ep=0x%02x mps=%u "
+                      "slot=%u-bit sync=%u(1=async,2=adaptive,3=sync) | iso "
+                      "errors: xfer %u pkt %u starved %u", s_dac_name,
+                 s_uac_ver, s_out_iface, s_out_alt, s_out_ep, s_out_mps,
+                 s_out_subslot * 8U, s_out_sync, (unsigned)s_xfer_err,
+                 (unsigned)s_pkt_err, (unsigned)s_starved);
+      }
       if (rep_ms >= 5000) {
         rep_ms = 0;
         const uint32_t x = s_xfer_err, p = s_pkt_err, st = s_starved;
