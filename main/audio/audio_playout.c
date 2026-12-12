@@ -172,7 +172,9 @@ static uint32_t next_pkt_frames(uint32_t cap) {
 #if defined(CONFIG_AIRPLAY_USB_FIXED_PACKET_RATE) && CONFIG_AIRPLAY_USB_FIXED_PACKET_RATE
   const int32_t ppm = 0; /* test: nominal 44/45-frame pattern, like the reference */
 #else
-  const int32_t ppm = __atomic_load_n(&s_ppm, __ATOMIC_RELAXED);
+  /* A synchronous DAC consumes the nominal rate whatever we send. */
+  const int32_t ppm =
+      usb_uac_rate_tunable() ? __atomic_load_n(&s_ppm, __ATOMIC_RELAXED) : 0;
 #endif
   s_acc += (uint64_t)s_rate_hz * (uint64_t)(1000000 + ppm) / 1000U;
   uint32_t frames = (uint32_t)(s_acc / 1000000U);
@@ -617,9 +619,10 @@ esp_err_t audio_playout_tune_ppm(int32_t target_ppm,
   if (target_ppm < -MAX_PPM) target_ppm = -MAX_PPM;
   __atomic_store_n(&s_ppm, target_ppm, __ATOMIC_RELAXED);
   if (out) {
+    const int32_t applied = usb_uac_rate_tunable() ? target_ppm : 0;
     out->requested_ppm = target_ppm;
     out->curr_rate_hz = (uint32_t)((int64_t)s_rate_hz +
-                                   ((int64_t)s_rate_hz * target_ppm) / 1000000LL);
+                                   ((int64_t)s_rate_hz * applied) / 1000000LL);
     out->actual_delta_hz = (int32_t)out->curr_rate_hz - (int32_t)s_rate_hz;
   }
   return ESP_OK;
