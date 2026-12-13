@@ -80,6 +80,12 @@ CONFIG_USB_HOST_HW_BUFFER_BIAS_PERIODIC_OUT=y
 # dongles: enumeration then fails with "Configuration descriptor larger than
 # control transfer max length". Same value as the webradio reference.
 CONFIG_USB_HOST_CONTROL_TRANSFER_MAX_SIZE=512
+# Many USB soundbars / DACs (e.g. Dell AC511) present an internal hub with the
+# audio function behind it. Without hub support the host logs "External Hubs
+# support disabled, Hub device was not initialized" and only the hub itself is
+# opened, so no audio alt-setting is ever found. Same as the webradio reference.
+CONFIG_USB_HOST_HUBS_SUPPORTED=y
+CONFIG_USB_HOST_HUB_MULTI_LEVEL=y
 
 # AAC peak limiting with RTP-compensated lookahead.
 CONFIG_AIRPLAY_AAC_FDK_LIMITER=y
