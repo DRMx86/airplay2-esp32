@@ -3,14 +3,17 @@ CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y
 CONFIG_ESPTOOLPY_FLASHSIZE="8MB"
 CONFIG_SPIRAM_MODE_QUAD=y
 # CONFIG_SPIRAM_MODE_OCT is not set
-# 2 MiB PSRAM budget: 512 KiB PCM FIFO + 512 KiB shared codec workspace
-# (64-slot staging ring 256 KiB + 16+8 packet slots ~200 KiB), which leaves
-# the rest for the AAC decoder, TLS, Wi-Fi/lwip and the tasks.
+# 2 MiB PSRAM budget: 512 KiB PCM FIFO + 672 KiB shared codec workspace
+# (64-slot staging ring 256 KiB + 16+32 packet slots of ~8 KiB = ~384 KiB, plus
+# margin), which leaves the rest for the AAC decoder, TLS, Wi-Fi/lwip and tasks.
+# The retransmit pool must hold a full NACK burst (RT_MAX_NACK_COUNT = 32
+# packets): with 8 slots most retransmits were dropped and re-requested every
+# 250 ms (rtxDrops climbing ~400/s), which stuttered realtime ALAC playback.
 CONFIG_AIRPLAY_PCM_FIFO_FRAMES_LOG2=16
 CONFIG_AIRPLAY_RT_STAGE_SLOTS_LOG2=6
-CONFIG_AIRPLAY_BUFFERED_STORE_KB=512
+CONFIG_AIRPLAY_BUFFERED_STORE_KB=672
 CONFIG_AIRPLAY_RT_DATA_POOL_SLOTS=16
-CONFIG_AIRPLAY_RT_RTX_POOL_SLOTS=8
+CONFIG_AIRPLAY_RT_RTX_POOL_SLOTS=32
 # USB DAC: the S3's native USB port (GPIO19 D-, GPIO20 D+) is the host.
 # GPIO that enables 5 V on the host VBUS, -1 if the board powers it itself.
 CONFIG_AIRPLAY_USB_VBUS_EN_GPIO=-1
