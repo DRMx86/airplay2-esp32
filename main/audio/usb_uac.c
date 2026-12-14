@@ -158,6 +158,11 @@ static bool find_speaker_altsetting(const usb_config_desc_t *cfg) {
       iface = p[2];
       alt = p[3];
       const uint8_t cls = p[5], sub = p[6], proto = p[7];
+      if (alt == 0 && cls != 0x01) {
+        /* Non-audio interface (HID, hub, ...): makes a wrong device obvious. */
+        ESP_LOGI(TAG, "  iface=%d class=0x%02x sub=0x%02x proto=0x%02x eps=%d",
+                 iface, cls, sub, proto, p[4]);
+      }
       cur_is_ac = (cls == 0x01 && sub == 0x01);
       cur_is_as = (cls == 0x01 && sub == 0x02);
       cur_hid = NULL;
