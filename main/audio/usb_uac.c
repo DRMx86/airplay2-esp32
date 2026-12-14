@@ -7,10 +7,13 @@
 
 #include "driver/gpio.h"
 #include "esp_check.h"
+#include "esp_heap_caps.h"
 #include "esp_intr_alloc.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/idf_additions.h"
+#include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "usb/usb_host.h"
@@ -54,6 +57,42 @@ static volatile bool s_connect_pending, s_disconnect_pending;
 static volatile uint8_t s_pending_addr;
 
 static volatile uint32_t s_xfer_err, s_pkt_err, s_starved;
+
+/* The DAC's own knob and buttons: a HID Consumer Control interface. */
+#define HID_MAX_IFACES 3
+#define HID_MAX_REPORT 32
+#define HID_DESC_MAX   512
+#define HID_RAW_LOGS   40   /* raw reports logged per interface (diagnosis) */
+#define HID_TASK_STACK 4096
+#define HID_TASK_PRIO  4
+
+typedef struct {
+  uint8_t iface;
+  uint8_t ep;        /* interrupt IN endpoint, 0 = none */
+  uint16_t mps;      /* its max packet size */
+  uint16_t desc_len; /* report descriptor length (from the HID descriptor) */
+  bool claimed;
+  bool have_map; /* the descriptor has Consumer Control keys */
+  uint8_t errors;
+  usb_transfer_t *xfer;
+  hid_map_t map;
+} hid_if_t;
+
+typedef struct {
+  uint8_t idx;
+  uint8_t len;
+  uint8_t data[HID_MAX_REPORT];
+} hid_evt_t;
+
+static hid_if_t s_hid[HID_MAX_IFACES];
+static int s_hid_count;
+static volatile bool s_hid_run;   /* interrupt transfers are being resubmitted */
+static volatile int s_hid_inflight; /* interrupt transfers owned by the host */
+static bool s_hid_task_ok;
+static QueueHandle_t s_hid_q;
+static uint32_t s_hid_mask[HID_MAX_IFACES]; /* keys down; hid task only */
+static uint8_t s_hid_raw_logged[HID_MAX_IFACES];
+static usb_uac_key_cb_t s_key_cb;
 
 bool usb_uac_streaming(void) { return s_streaming; }
 bool usb_uac_rate_tunable(void) { return !(s_streaming && s_out_sync == 3); }
@@ -101,12 +140,15 @@ static bool find_speaker_altsetting(const usb_config_desc_t *cfg) {
   bool cur_is_as = false, cur_is_ac = false;
   int as_channels = 0, as_bits = 0, as_subslot = 0;
   bool found = false;
+  hid_if_t *cur_hid = NULL; /* current interface is a HID interface (alt 0) */
   s_ac_iface = 0;
   s_uac_ver = 0;
   s_clock_id = 0;
   s_clock_count = 0;
   s_fu_count = 0;
   s_mixer_id = 0;
+  memset(s_hid, 0, sizeof(s_hid));
+  s_hid_count = 0;
 
   while (p + 2 <= end) {
     const uint8_t len = p[0], type = p[1];
@@ -123,6 +165,11 @@ static bool find_speaker_altsetting(const usb_config_desc_t *cfg) {
       }
       cur_is_ac = (cls == 0x01 && sub == 0x01);
       cur_is_as = (cls == 0x01 && sub == 0x02);
+      cur_hid = NULL;
+      if (cls == 0x03 && alt == 0 && s_hid_count < HID_MAX_IFACES) {
+        cur_hid = &s_hid[s_hid_count++]; /* HID */
+        cur_hid->iface = (uint8_t)iface;
+      }
       if (cur_is_ac) {
         s_ac_iface = (uint8_t)iface;
         s_uac_ver = (proto == 0x20) ? 2 : 1;
@@ -178,6 +225,14 @@ static bool find_speaker_altsetting(const usb_config_desc_t *cfg) {
           s_out_sync = (ep_attr >> 2) & 0x03;
           found = true;
         }
+      }
+    } else if (cur_hid && type == 0x21 && len >= 9 && p[6] == 0x22) {
+      /* HID descriptor: first class descriptor is the report descriptor */
+      cur_hid->desc_len = (uint16_t)(p[7] | (p[8] << 8));
+    } else if (cur_hid && type == 0x05 && len >= 7) { /* HID endpoint */
+      if ((p[2] & 0x80) && (p[3] & 0x03) == 0x03 && cur_hid->ep == 0) {
+        cur_hid->ep = p[2]; /* first interrupt IN endpoint */
+        cur_hid->mps = (uint16_t)((p[4] | (p[5] << 8)) & 0x7FF);
       }
     }
     p += len;
@@ -514,6 +569,190 @@ esp_err_t usb_uac_set_rate(uint32_t hz) {
   return e;
 }
 
+/* ── HID: the DAC's own knob and buttons ─────────────────────────────────── */
+/* A USB soundbar's rotary encoder and buttons are a HID Consumer Control
+ * interface next to the audio interfaces. Its interrupt IN endpoint is polled
+ * by the host; reports are queued to the "usb_hid" task, which turns them into
+ * key press / release events for the registered callback. A device without
+ * such an interface is simply left alone. */
+static SemaphoreHandle_t s_hid_lock; /* guards s_hid maps / masks vs hid task */
+
+void usb_uac_set_key_callback(usb_uac_key_cb_t cb) { s_key_cb = cb; }
+
+static void hid_xfer_cb(usb_transfer_t *t) {
+  const unsigned idx = (unsigned)(uintptr_t)t->context;
+  hid_if_t *h = &s_hid[idx];
+  bool again = s_hid_run;
+  if (t->status == USB_TRANSFER_STATUS_COMPLETED) {
+    h->errors = 0;
+    if (t->actual_num_bytes > 0 && s_hid_q) {
+      hid_evt_t e = {.idx = (uint8_t)idx};
+      e.len = t->actual_num_bytes > HID_MAX_REPORT ? HID_MAX_REPORT
+                                                   : (uint8_t)t->actual_num_bytes;
+      memcpy(e.data, t->data_buffer, e.len);
+      (void)xQueueSend(s_hid_q, &e, 0); /* full queue: drop, never block */
+    }
+  } else if (t->status == USB_TRANSFER_STATUS_NO_DEVICE ||
+             t->status == USB_TRANSFER_STATUS_CANCELED) {
+    again = false;
+  } else if (++h->errors > 5) {
+    ESP_LOGW(TAG, "HID iface %u: giving up after repeated transfer errors "
+                  "(status %d)", h->iface, (int)t->status);
+    again = false;
+  }
+  if (again && usb_host_transfer_submit(t) == ESP_OK) return;
+  __atomic_fetch_sub(&s_hid_inflight, 1, __ATOMIC_RELEASE);
+}
+
+/* Compare the keys held now with those held before; report every change. */
+static void hid_apply(unsigned idx, uint32_t now) {
+  const uint32_t prev = s_hid_mask[idx];
+  s_hid_mask[idx] = now;
+  for (unsigned k = 0; k < (unsigned)HID_KEY_COUNT; k++) {
+    const uint32_t bit = 1U << k;
+    if (!((now ^ prev) & bit)) continue;
+    const bool down = (now & bit) != 0;
+    ESP_LOGI(TAG, "HID key %s %s", hid_key_name((hid_key_t)k), down ? "down" : "up");
+    const usb_uac_key_cb_t cb = s_key_cb;
+    if (cb) cb((hid_key_t)k, down);
+  }
+}
+
+static void hid_task(void *arg) {
+  (void)arg;
+  hid_evt_t e;
+  while (true) {
+    if (xQueueReceive(s_hid_q, &e, portMAX_DELAY) != pdTRUE) continue;
+    if (e.idx >= HID_MAX_IFACES) continue;
+    if (s_hid_raw_logged[e.idx] < HID_RAW_LOGS) {
+      /* The first reports of each interface, to see what a given soundbar sends. */
+      char hex[3 * HID_MAX_REPORT + 1];
+      for (unsigned i = 0; i < e.len; i++) snprintf(hex + 3 * i, 4, "%02x ", e.data[i]);
+      hex[3 * e.len] = '\0';
+      s_hid_raw_logged[e.idx]++;
+      ESP_LOGI(TAG, "HID iface %u report: %s", s_hid[e.idx].iface, hex);
+    }
+    if (xSemaphoreTake(s_hid_lock, portMAX_DELAY) != pdTRUE) continue;
+    if (s_hid[e.idx].have_map) {
+      hid_apply(e.idx, hid_map_decode(&s_hid[e.idx].map, e.data, e.len));
+    }
+    xSemaphoreGive(s_hid_lock);
+  }
+}
+
+static bool hid_ensure_task(void) {
+  if (s_hid_task_ok) return true;
+  if (!s_hid_q) s_hid_q = xQueueCreate(8, sizeof(hid_evt_t));
+  if (!s_hid_lock) s_hid_lock = xSemaphoreCreateMutex();
+  if (!s_hid_q || !s_hid_lock) return false;
+  /* The stack lives in PSRAM: internal RAM is the scarce resource here. */
+  if (xTaskCreatePinnedToCoreWithCaps(hid_task, "usb_hid", HID_TASK_STACK, NULL,
+                                      HID_TASK_PRIO, NULL, USB_CORE,
+                                      MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS &&
+      xTaskCreatePinnedToCore(hid_task, "usb_hid", HID_TASK_STACK, NULL,
+                              HID_TASK_PRIO, NULL, USB_CORE) != pdPASS) {
+    return false;
+  }
+  s_hid_task_ok = true;
+  return true;
+}
+
+/* Called once the audio side of the device is up. Never fails the device: a
+ * soundbar whose knob cannot be read still plays. */
+static void hid_start(void) {
+  int started = 0;
+  for (int i = 0; i < s_hid_count; i++) {
+    hid_if_t *h = &s_hid[i];
+    if (!h->ep || !h->desc_len || h->desc_len > HID_DESC_MAX || !h->mps ||
+        h->mps > 64) {
+      ESP_LOGI(TAG, "HID iface %u skipped (ep=0x%02x mps=%u report desc %u bytes)",
+               h->iface, h->ep, h->mps, h->desc_len);
+      continue;
+    }
+    uint8_t *desc = heap_caps_malloc(h->desc_len, MALLOC_CAP_8BIT);
+    if (!desc) continue;
+    /* GET_DESCRIPTOR(Report) on the HID interface. */
+    const esp_err_t ge = ctrl_xfer_sync(0x81, 0x06, 0x2200, h->iface, desc, h->desc_len);
+    if (ge == ESP_OK) h->have_map = hid_map_parse(&h->map, desc, h->desc_len);
+    free(desc);
+    ESP_LOGI(TAG, "HID iface %u ep=0x%02x mps=%u: report descriptor %u bytes, %s",
+             h->iface, h->ep, h->mps, h->desc_len,
+             ge != ESP_OK ? "could not be read"
+                          : (h->have_map ? "media keys found" : "no media keys"));
+    if (!h->have_map) continue;
+
+    if (usb_host_interface_claim(s_client, s_dev, h->iface, 0) != ESP_OK) {
+      ESP_LOGW(TAG, "HID iface %u: interface_claim failed", h->iface);
+      h->have_map = false;
+      continue;
+    }
+    h->claimed = true;
+    if (!hid_ensure_task() ||
+        usb_host_transfer_alloc(h->mps, 0, &h->xfer) != ESP_OK) {
+      ESP_LOGW(TAG, "HID iface %u: no memory for the key reader", h->iface);
+      usb_host_interface_release(s_client, s_dev, h->iface);
+      h->claimed = false;
+      h->have_map = false;
+      continue;
+    }
+    h->xfer->device_handle = s_dev;
+    h->xfer->bEndpointAddress = h->ep;
+    h->xfer->num_bytes = h->mps;
+    h->xfer->callback = hid_xfer_cb;
+    h->xfer->context = (void *)(uintptr_t)i;
+    s_hid_raw_logged[i] = 0;
+    s_hid_mask[i] = 0;
+    s_hid_run = true;
+    __atomic_fetch_add(&s_hid_inflight, 1, __ATOMIC_ACQ_REL);
+    if (usb_host_transfer_submit(h->xfer) != ESP_OK) {
+      __atomic_fetch_sub(&s_hid_inflight, 1, __ATOMIC_ACQ_REL);
+      ESP_LOGW(TAG, "HID iface %u: could not start polling", h->iface);
+      usb_host_transfer_free(h->xfer);
+      h->xfer = NULL;
+      usb_host_interface_release(s_client, s_dev, h->iface);
+      h->claimed = false;
+      h->have_map = false;
+      continue;
+    }
+    started++;
+  }
+  if (started) ESP_LOGI(TAG, "HID: reading the soundbar's knob and buttons (%d interface%s)",
+                        started, started == 1 ? "" : "s");
+}
+
+/* Stop polling, release the interfaces and let go of any key still held. */
+static void hid_stop(void) {
+  s_hid_run = false;
+  for (int i = 0; i < s_hid_count; i++) {
+    if (s_hid[i].claimed && s_dev) {
+      (void)usb_host_endpoint_halt(s_dev, s_hid[i].ep);
+      (void)usb_host_endpoint_flush(s_dev, s_hid[i].ep);
+    }
+  }
+  for (int i = 0; i < 100 && __atomic_load_n(&s_hid_inflight, __ATOMIC_ACQUIRE) > 0; i++) {
+    vTaskDelay(pdMS_TO_TICKS(5));
+  }
+  const bool drained = __atomic_load_n(&s_hid_inflight, __ATOMIC_ACQUIRE) == 0;
+  if (!drained) ESP_LOGW(TAG, "%d HID transfers still pending after stop", (int)s_hid_inflight);
+  for (int i = 0; i < s_hid_count; i++) {
+    hid_if_t *h = &s_hid[i];
+    if (h->xfer && drained) {
+      usb_host_transfer_free(h->xfer);
+      h->xfer = NULL;
+    }
+    if (h->claimed && s_dev) usb_host_interface_release(s_client, s_dev, h->iface);
+    h->claimed = false;
+  }
+  if (s_hid_lock && xSemaphoreTake(s_hid_lock, pdMS_TO_TICKS(1000)) == pdTRUE) {
+    for (unsigned i = 0; i < HID_MAX_IFACES; i++) {
+      if (s_hid_mask[i]) hid_apply(i, 0); /* releases: no key stays "down" */
+    }
+    if (s_hid_q) xQueueReset(s_hid_q);
+    for (int i = 0; i < s_hid_count; i++) s_hid[i].have_map = false;
+    xSemaphoreGive(s_hid_lock);
+  }
+}
+
 /* ── Device setup / teardown ─────────────────────────────────────────────── */
 static void setup_device(uint8_t addr) {
   if (usb_host_device_open(s_client, addr, &s_dev) != ESP_OK) {
@@ -574,6 +813,7 @@ static void setup_device(uint8_t addr) {
   }
   ESP_LOGI(TAG, "USB DAC streaming at %u Hz, %u x %u ms transfers", (unsigned)hz,
            (unsigned)NUM_URBS, (unsigned)PKTS);
+  hid_start();
   return;
 
 fail_close:
@@ -583,6 +823,7 @@ fail_close:
 }
 
 static void teardown_device(void) {
+  hid_stop();
   if (s_streaming) {
     s_streaming = false;
     s_run = false;

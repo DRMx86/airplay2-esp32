@@ -13,6 +13,7 @@
 #include "nvs_flash.h"
 #include "rtsp_server.h"
 #include "playback_buttons.h"
+#include "usb_hid_remote.h"
 #include "settings.h"
 #include "web_server.h"
 #include "wifi.h"
@@ -109,6 +110,7 @@ void app_main(void) {
              "WiFi provisioning mode: audio engine deferred until credentials are saved and device restarts");
     log_memory_state("setup-ready");
   } else {
+    usb_hid_remote_init(); /* before the USB host starts: the DAC's knob/buttons */
     ESP_ERROR_CHECK(audio_receiver_init());
     log_memory_state("post-audio-init");
     mdns_airplay_init();
