@@ -22,6 +22,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "esp_err.h"
+#include "hid_media_keys.h"
 
 /* Isochronous transfer pool: NUM_URBS transfers of PKTS_PER_URB 1 ms packets.
  * NUM_URBS * PKTS_PER_URB ms of audio is always committed to the bus, so this
@@ -77,3 +78,10 @@ esp_err_t usb_uac_set_rate(uint32_t hz);
 /* Product string, else manufacturer string, else "USB audio device
  * (VID:PID)". Empty when no DAC is set up. */
 void usb_uac_get_dac_name(char *buf, size_t cap);
+
+/* Media keys of the DAC itself (a USB soundbar's volume knob and buttons are a
+ * HID Consumer Control interface). The callback gets every key press and
+ * release, from the "usb_hid" task, and must not block for long. Without a
+ * callback the keys are decoded and logged only. */
+typedef void (*usb_uac_key_cb_t)(hid_key_t key, bool down);
+void usb_uac_set_key_callback(usb_uac_key_cb_t cb);

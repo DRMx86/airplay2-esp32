@@ -22,6 +22,8 @@ set(SRC_FILES
     "audio/pcm_rtp_ring.c"
     "audio/audio_playout.c"
     "audio/usb_uac.c"
+    "audio/hid_media_keys.c"
+    "audio/usb_hid_remote.c"
     "audio/audio_crypto.c"
     "network/ptp_clock.c"
 )
