@@ -94,6 +94,35 @@ static uint32_t s_hid_mask[HID_MAX_IFACES]; /* keys down; hid task only */
 static uint8_t s_hid_raw_logged[HID_MAX_IFACES];
 static usb_uac_key_cb_t s_key_cb;
 
+/* Sample rates the chosen alt-setting lists (UAC1 Format Type I). A DAC that
+ * lists only some discrete rates cannot run at the stream's own rate; the
+ * playout then resamples to the rate returned by usb_uac_dac_rate_for(). */
+#define DAC_MAX_RATES 8
+static uint32_t s_dac_rates[DAC_MAX_RATES];
+static int s_dac_nrates;                /* 0 = unknown / not listed */
+static uint32_t s_dac_rate_min, s_dac_rate_max; /* continuous range, else 0 */
+static volatile uint32_t s_dac_hz;      /* rate the DAC is running at */
+
+static bool dac_lists_rate(uint32_t hz) {
+  if (s_dac_rate_max != 0U) return hz >= s_dac_rate_min && hz <= s_dac_rate_max;
+  for (int i = 0; i < s_dac_nrates; i++)
+    if (s_dac_rates[i] == hz) return true;
+  return false;
+}
+
+/* The rate to run the DAC at for a stream of `want` Hz: `want` itself when the
+ * DAC lists it (or lists nothing we can read), else 48 kHz, else 44.1 kHz,
+ * else its first listed rate. */
+uint32_t usb_uac_dac_rate_for(uint32_t want) {
+  if (s_dac_nrates == 0 && s_dac_rate_max == 0U) return want;
+  if (dac_lists_rate(want)) return want;
+  if (dac_lists_rate(48000U)) return 48000U;
+  if (dac_lists_rate(44100U)) return 44100U;
+  return s_dac_nrates > 0 ? s_dac_rates[0] : want;
+}
+
+uint32_t usb_uac_dac_rate(void) { return s_streaming ? s_dac_hz : 0U; }
+
 bool usb_uac_streaming(void) { return s_streaming; }
 bool usb_uac_rate_tunable(void) { return !(s_streaming && s_out_sync == 3); }
 uint32_t usb_uac_subslot(void) { return s_out_subslot; }
@@ -139,6 +168,9 @@ static bool find_speaker_altsetting(const usb_config_desc_t *cfg) {
   int iface = -1, alt = -1;
   bool cur_is_as = false, cur_is_ac = false;
   int as_channels = 0, as_bits = 0, as_subslot = 0;
+  uint32_t as_rates[DAC_MAX_RATES] = {0};
+  int as_nrates = 0;
+  uint32_t as_rmin = 0, as_rmax = 0;
   bool found = false;
   hid_if_t *cur_hid = NULL; /* current interface is a HID interface (alt 0) */
   s_ac_iface = 0;
@@ -175,6 +207,8 @@ static bool find_speaker_altsetting(const usb_config_desc_t *cfg) {
         s_uac_ver = (proto == 0x20) ? 2 : 1;
       }
       as_channels = as_bits = as_subslot = 0;
+      as_nrates = 0;
+      as_rmin = as_rmax = 0;
     } else if (cur_is_ac && type == 0x24) { /* CS_INTERFACE, AudioControl */
       if (p[2] == 0x02 && len >= 8) { /* INPUT_TERMINAL (UAC2) */
         const uint16_t ttype = (uint16_t)(p[4] | (p[5] << 8));
@@ -195,6 +229,20 @@ static bool find_speaker_altsetting(const usb_config_desc_t *cfg) {
           if (len >= 6) { as_subslot = p[4]; as_bits = p[5]; }
         } else if (len >= 7) {
           as_channels = p[4]; as_subslot = p[5]; as_bits = p[6];
+          if (len >= 8) { /* bSamFreqType: 0 = range, N = N discrete rates */
+            const unsigned n = p[7];
+            if (n == 0U && len >= 14) {
+              as_rmin = (uint32_t)(p[8] | (p[9] << 8) | (p[10] << 16));
+              as_rmax = (uint32_t)(p[11] | (p[12] << 8) | (p[13] << 16));
+            } else {
+              for (unsigned i = 0; i < n && as_nrates < DAC_MAX_RATES &&
+                                   8U + 3U * (i + 1U) <= len; i++) {
+                as_rates[as_nrates++] = (uint32_t)(p[8 + 3 * i] |
+                                                   (p[9 + 3 * i] << 8) |
+                                                   (p[10 + 3 * i] << 16));
+              }
+            }
+          }
         }
       }
     } else if (cur_is_as && type == 0x05) { /* ENDPOINT */
@@ -207,6 +255,16 @@ static bool find_speaker_altsetting(const usb_config_desc_t *cfg) {
                     "mps=%u",
                iface, alt, as_channels, as_bits, as_subslot, ep_addr, is_iso,
                is_out, (ep_attr >> 2) & 0x03, (ep_attr >> 4) & 0x03, mps);
+      if (as_rmax != 0U) {
+        ESP_LOGI(TAG, "    rates: %u..%u Hz", (unsigned)as_rmin, (unsigned)as_rmax);
+      } else if (as_nrates > 0) {
+        char rl[8 * 8] = "";
+        size_t o = 0;
+        for (int i = 0; i < as_nrates && o + 8 < sizeof(rl); i++)
+          o += (size_t)snprintf(rl + o, sizeof(rl) - o, "%s%u", i ? "," : "",
+                                (unsigned)as_rates[i]);
+        ESP_LOGI(TAG, "    rates: %s Hz", rl);
+      }
       if (is_iso && is_out && as_channels == 2 && as_subslot >= 2 &&
           as_subslot <= 4 &&
           mps >= USB_UAC_MIN_PKT_FRAMES * 2U * (unsigned)as_subslot) {
@@ -223,6 +281,10 @@ static bool find_speaker_altsetting(const usb_config_desc_t *cfg) {
           s_out_subslot = (uint8_t)as_subslot;
           s_out_bits = (uint8_t)bits;
           s_out_sync = (ep_attr >> 2) & 0x03;
+          s_dac_nrates = as_nrates;
+          memcpy(s_dac_rates, as_rates, sizeof(s_dac_rates));
+          s_dac_rate_min = as_rmin;
+          s_dac_rate_max = as_rmax;
           found = true;
         }
       }
@@ -551,8 +613,13 @@ static void free_urbs(void) {
   }
 }
 
-esp_err_t usb_uac_set_rate(uint32_t hz) {
+esp_err_t usb_uac_set_rate(uint32_t stream_hz) {
   if (!s_streaming) return ESP_ERR_INVALID_STATE;
+  const uint32_t hz = usb_uac_dac_rate_for(stream_hz);
+  s_dac_hz = hz;
+  if (hz != stream_hz)
+    ESP_LOGW(TAG, "DAC does not list %u Hz: running it at %u Hz, resampling",
+             (unsigned)stream_hz, (unsigned)hz);
   stop_urbs();
   /* Standard order for a rate change: alt 0, set the rate, select the alt. */
   (void)ctrl_xfer_sync(0x01, 0x0b, 0, s_out_iface, NULL, 0);
@@ -778,8 +845,12 @@ static void setup_device(uint8_t addr) {
            s_out_subslot * 8U, s_out_bits, s_ac_iface, s_clock_count, s_fu_count,
            s_mixer_id);
 
-  const uint32_t hz = s_cbs->rate();
-
+  const uint32_t stream_hz = s_cbs->rate();
+  const uint32_t hz = usb_uac_dac_rate_for(stream_hz);
+  s_dac_hz = hz;
+  if (hz != stream_hz)
+    ESP_LOGW(TAG, "DAC does not list %u Hz: running it at %u Hz, resampling",
+             (unsigned)stream_hz, (unsigned)hz);
   /* UAC2: every clock source gets the rate BEFORE the alt is selected. */
   if (s_uac_ver == 2) (void)set_dac_rate(hz);
 

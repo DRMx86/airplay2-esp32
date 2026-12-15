@@ -75,6 +75,14 @@ uint32_t usb_uac_max_pkt_frames(void);/* frames one packet can carry */
  * (a DAC that refuses the rate is logged and left as it is). */
 esp_err_t usb_uac_set_rate(uint32_t hz);
 
+/* UAC1 DACs list the rates they accept. The rate to run the DAC at for a
+ * stream of `want` Hz: `want` when listed (or nothing is listed), else 48 kHz,
+ * else 44.1 kHz, else the first listed rate. */
+uint32_t usb_uac_dac_rate_for(uint32_t want);
+/* The rate the DAC is running at while streaming, else 0. When it differs
+ * from the stream rate the playout resamples. */
+uint32_t usb_uac_dac_rate(void);
+
 /* Product string, else manufacturer string, else "USB audio device
  * (VID:PID)". Empty when no DAC is set up. */
 void usb_uac_get_dac_name(char *buf, size_t cap);
