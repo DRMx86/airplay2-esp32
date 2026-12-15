@@ -18,3 +18,12 @@ CONFIG_AIRPLAY_RT_RTX_POOL_SLOTS=32
 # GPIO that enables 5 V on the host VBUS, -1 if the board powers it itself.
 CONFIG_AIRPLAY_USB_VBUS_EN_GPIO=-1
 CONFIG_AIRPLAY_USB_TASK_CORE=1
+
+# TEST BUILD: send the nominal 44/45-frame USB packets and ignore the sync
+# servo's ppm tuning, like the webradio reference does. The ZiShan DAC sounds
+# distorted/struggling here although the log shows no loss, no silence blocks
+# and zero USB errors; tuned packet sizes are the one thing on the USB wire that
+# differs from webradio. Audio drifts slowly against the sender in this mode
+# (a few ms per minute), so judge by ear for a few minutes. Remove this line
+# if it makes no difference.
+CONFIG_AIRPLAY_USB_FIXED_PACKET_RATE=y
