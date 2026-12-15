@@ -29,6 +29,11 @@ typedef struct {
   uint32_t dropped_rtx;
   uint32_t missing_backpressure;
   uint32_t received_backpressure;
+  uint32_t sink_rejects;     /* decoded OK but refused by the PCM sink */
+  uint32_t nacks_sent;       /* retransmit requests sent to the sender */
+  uint32_t work_depth_peak;  /* highest work-queue depth since start */
+  uint32_t decrypt_errors;
+  uint32_t decode_errors;
 } realtime_receiver_usage_t;
 
 typedef struct {

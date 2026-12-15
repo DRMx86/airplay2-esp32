@@ -164,6 +164,9 @@ typedef struct {
   uint32_t decode_errors;
   uint32_t dropped_data;
   uint32_t dropped_rtx;
+  uint32_t sink_rejects;
+  uint32_t nacks_sent;
+  uint32_t work_depth_peak;
   uint32_t missing_backpressure;
   uint32_t received_backpressure;
   struct sockaddr_in client_control_addr;
@@ -291,22 +294,35 @@ static bool send_retransmit_request(uint16_t first_missing, uint16_t count) {
   req[6] = (uint8_t)(count >> 8);
   req[7] = (uint8_t)count;
 
-  return sendto(control_sock, req, sizeof(req), 0,
-                (const struct sockaddr *)&target, sizeof(target)) ==
-         (ssize_t)sizeof(req);
+  const bool sent =
+      sendto(control_sock, req, sizeof(req), 0,
+             (const struct sockaddr *)&target, sizeof(target)) ==
+      (ssize_t)sizeof(req);
+  if (sent) (void)__atomic_add_fetch(&s_rt.nacks_sent, 1U, __ATOMIC_RELAXED);
+  return sent;
 }
 
-static bool decode_audio_packet(alac_decoder_t *decoder,
+/* Outcome of one packet. Only RT_PKT_FAILED means the media is truly lost;
+ * RT_PKT_SINK_REJECTED means the packet decoded fine but the PCM sink refused
+ * it (stale frame, timeline reset, ring page busy), so asking the sender for
+ * it again can only add load. */
+typedef enum {
+  RT_PKT_OK = 0,
+  RT_PKT_FAILED,
+  RT_PKT_SINK_REJECTED,
+} rt_pkt_result_t;
+
+static rt_pkt_result_t decode_audio_packet(alac_decoder_t *decoder,
                                 const uint8_t *packet, size_t packet_len,
                                 bool retransmitted) {
   const size_t payload_off = rtp_payload_offset(packet, packet_len);
   if (payload_off == 0 || payload_off >= packet_len) {
-    return false;
+    return RT_PKT_FAILED;
   }
 
   const uint8_t pt = packet[1] & 0x7fU;
   if (pt != 96U) {
-    return false;
+    return RT_PKT_FAILED;
   }
 
   const uint16_t seq =
@@ -329,7 +345,7 @@ static bool decode_audio_packet(alac_decoder_t *decoder,
                seq, rtp, (unsigned)packet_len, (unsigned)payload_len,
                retransmitted ? " retransmit" : "");
     }
-    return false;
+    return RT_PKT_FAILED;
   }
 
   alac_decode_info_t info = {0};
@@ -342,15 +358,15 @@ static bool decode_audio_packet(alac_decoder_t *decoder,
       AP_LOGW(TAG, "ALAC decode failed seq=%u rtp=%" PRIu32 " bytes=%d%s",
                seq, rtp, dec_len, retransmitted ? " retransmit" : "");
     }
-    return false;
+    return RT_PKT_FAILED;
   }
 
   if (!s_rt.cfg.pcm_sink ||
       !s_rt.cfg.pcm_sink(rtp, s_rt.pcm, (size_t)frames, info.channels,
                          s_rt.cfg.pcm_sink_ctx)) {
-    return false;
+    return RT_PKT_SINK_REJECTED;
   }
-  return true;
+  return RT_PKT_OK;
 }
 
 
@@ -393,6 +409,12 @@ static void release_packet_slot(rt_packet_slot_t *slot) {
 static bool queue_work_packet(rt_packet_slot_t *slot) {
   if (!slot || !s_rt.work_q) return false;
   const bool queued = xQueueSend(s_rt.work_q, &slot, 0) == pdTRUE;
+  if (queued) {
+    const uint32_t depth = (uint32_t)uxQueueMessagesWaiting(s_rt.work_q);
+    if (depth > __atomic_load_n(&s_rt.work_depth_peak, __ATOMIC_RELAXED)) {
+      __atomic_store_n(&s_rt.work_depth_peak, depth, __ATOMIC_RELAXED);
+    }
+  }
   if (!queued) {
     uint32_t *counter = slot->pool_kind == RT_POOL_RTX
                             ? &s_rt.dropped_rtx : &s_rt.dropped_data;
@@ -903,9 +925,9 @@ static void alac_worker_task(void *arg) {
       continue;
     }
 
-    const bool decoded = decode_audio_packet(decoder, slot->data, packet_len,
-                                             slot->retransmitted);
-    if (decoded) {
+    const rt_pkt_result_t result = decode_audio_packet(
+        decoder, slot->data, packet_len, slot->retransmitted);
+    if (result == RT_PKT_OK) {
       if (!playback_announced) {
         audio_log_stereo_playback(TAG, "ALAC", dcfg.sample_rate,
                                   dcfg.bits_per_sample, "realtime");
@@ -915,10 +937,15 @@ static void alac_worker_task(void *arg) {
       if (may_clear_missing) {
         (void)queue_resend_event(RT_RESEND_EVENT_RECEIVED, ext_seq, 1U, 0U);
       }
-    } else {
+    } else if (result == RT_PKT_FAILED) {
       /* A packet that arrived but failed decrypt/decode is still a media hole.
        * Ask Apple for it again instead of pretending the sequence was valid. */
       (void)queue_resend_event(RT_RESEND_EVENT_MISSING, ext_seq, 1U, rtp);
+    } else {
+      /* Decoded fine but refused by the PCM sink. Re-requesting it would only
+       * bring the same packet back and repeat the decrypt/decode on a busy
+       * core, so count it and move on. */
+      (void)__atomic_add_fetch(&s_rt.sink_rejects, 1U, __ATOMIC_RELAXED);
     }
 
     release_packet_slot(slot);
@@ -1130,6 +1157,9 @@ esp_err_t realtime_receiver_start(uint16_t data_port, uint16_t control_port,
   s_rt.cfg = *config;
   s_rt.decrypt_errors = 0;
   s_rt.decode_errors = 0;
+  __atomic_store_n(&s_rt.sink_rejects, 0U, __ATOMIC_RELAXED);
+  __atomic_store_n(&s_rt.nacks_sent, 0U, __ATOMIC_RELAXED);
+  __atomic_store_n(&s_rt.work_depth_peak, 0U, __ATOMIC_RELAXED);
   taskENTER_CRITICAL(&s_rt_control_mux);
   s_rt.client_control_valid = false;
   memset(&s_rt.client_control_addr, 0, sizeof(s_rt.client_control_addr));
@@ -1293,6 +1323,12 @@ void realtime_receiver_get_usage(realtime_receiver_usage_t *out) {
   out->work_queue_capacity = RT_WORK_QUEUE_SLOTS;
   out->dropped_data = __atomic_load_n(&s_rt.dropped_data, __ATOMIC_RELAXED);
   out->dropped_rtx = __atomic_load_n(&s_rt.dropped_rtx, __ATOMIC_RELAXED);
+  out->sink_rejects = __atomic_load_n(&s_rt.sink_rejects, __ATOMIC_RELAXED);
+  out->nacks_sent = __atomic_load_n(&s_rt.nacks_sent, __ATOMIC_RELAXED);
+  out->work_depth_peak =
+      __atomic_load_n(&s_rt.work_depth_peak, __ATOMIC_RELAXED);
+  out->decrypt_errors = s_rt.decrypt_errors;
+  out->decode_errors = s_rt.decode_errors;
   out->missing_backpressure = __atomic_load_n(&s_rt.missing_backpressure, __ATOMIC_RELAXED);
   out->received_backpressure = __atomic_load_n(&s_rt.received_backpressure, __ATOMIC_RELAXED);
   if (s_rt.work_q)

@@ -1340,11 +1340,17 @@ static void audio_status_task(void *arg) {
         memcpy(last_rt_pressure, pressure, sizeof(pressure));
         /* Status cadence bounds diagnostics even during a packet flood. */
         ESP_LOGW(STATUS_TAG,
-                 "ALAC queue pressure: dataDrops=%lu rtxDrops=%lu missingWaits=%lu receivedWaits=%lu",
+                 "ALAC queue pressure: dataDrops=%lu rtxDrops=%lu missingWaits=%lu receivedWaits=%lu | sinkRejects=%lu nacks=%lu decErr=%lu/%lu workPeak=%lu/%lu",
                  (unsigned long)usage.dropped_data,
                  (unsigned long)usage.dropped_rtx,
                  (unsigned long)usage.missing_backpressure,
-                 (unsigned long)usage.received_backpressure);
+                 (unsigned long)usage.received_backpressure,
+                 (unsigned long)usage.sink_rejects,
+                 (unsigned long)usage.nacks_sent,
+                 (unsigned long)usage.decrypt_errors,
+                 (unsigned long)usage.decode_errors,
+                 (unsigned long)usage.work_depth_peak,
+                 (unsigned long)usage.work_queue_capacity);
       }
 
       bool raw_cursor_valid = false;
