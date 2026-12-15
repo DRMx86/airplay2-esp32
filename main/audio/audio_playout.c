@@ -168,6 +168,13 @@ static void convert(const audio_out_sample_t *src, uint8_t *dst, uint32_t frames
 /* Frames in the next 1 ms packet: rate * (1 + ppm/1e6) / 1000 with the
  * fraction carried over, so 44.1 kHz is 44 frames with a 45 every tenth
  * packet and the servo's ppm is exact on average. Lock held. */
+/* Linear resampling for a DAC that cannot run at the stream's rate (its
+ * descriptor lists only other rates, e.g. a fixed 48 kHz dongle fed 44.1 kHz
+ * audio). Only active when usb_uac_dac_rate() differs from the stream rate;
+ * otherwise the data path below is untouched and bit-exact. */
+#define RS_MAX_IN 64U
+static audio_out_sample_t s_rs_prev[2]; /* last input frame of the previous packet */
+
 static uint32_t next_pkt_frames(uint32_t cap) {
 #if defined(CONFIG_AIRPLAY_USB_FIXED_PACKET_RATE) && CONFIG_AIRPLAY_USB_FIXED_PACKET_RATE
   const int32_t ppm = 0; /* test: nominal 44/45-frame pattern, like the reference */
@@ -195,6 +202,9 @@ static void playout_fill(unsigned idx, uint8_t *data, uint16_t *pkt_bytes,
   bool underrun = false;
 
   portENTER_CRITICAL(&s_mux);
+  const uint32_t dac_hz = data ? usb_uac_dac_rate() : 0U;
+  const bool rs = data && dac_hz != 0U && dac_hz != s_rate_hz &&
+                  (dac_hz % 1000U) == 0U;
   urb_ctx_t *c = &s_ctx[idx];
   c->epoch = s_epoch;
   c->p0 = s_pkt_total;
@@ -202,7 +212,13 @@ static void playout_fill(unsigned idx, uint8_t *data, uint16_t *pkt_bytes,
   c->n_ends = 0;
   uint8_t *dst = data;
   for (unsigned j = 0; j < n_pkts; ++j) {
-    const uint32_t frames = next_pkt_frames(cap);
+    /* rs: e[] holds the previous input frame, then this packet's input. */
+    audio_out_sample_t e[2U * (RS_MAX_IN + 1U)];
+    if (rs) {
+      e[0] = s_rs_prev[0];
+      e[1] = s_rs_prev[1];
+    }
+    const uint32_t frames = next_pkt_frames(rs ? RS_MAX_IN : cap);
     uint32_t got = 0;
     while (s_enabled && s_fault == 0U && got < frames) {
       if (s_cons == s_wr) { /* nothing queued: the queue ran dry */
@@ -214,7 +230,12 @@ static void playout_fill(unsigned idx, uint8_t *data, uint16_t *pkt_bytes,
       const uint32_t bf = s_tag[slot].frames;
       uint32_t take = bf - s_cur_off;
       if (take > frames - got) take = frames - got;
-      if (dst) convert(s_blk[slot] + 2U * s_cur_off, dst + (size_t)got * fb, take, subslot);
+      if (rs) {
+        memcpy(e + 2U + 2U * got, s_blk[slot] + 2U * s_cur_off,
+               (size_t)take * 2U * sizeof(audio_out_sample_t));
+      } else if (dst) {
+        convert(s_blk[slot] + 2U * s_cur_off, dst + (size_t)got * fb, take, subslot);
+      }
       got += take;
       s_cur_off += take;
       if (s_cur_off >= bf) { /* block fully handed over */
@@ -228,11 +249,35 @@ static void playout_fill(unsigned idx, uint8_t *data, uint16_t *pkt_bytes,
         s_cur_off = 0;
       }
     }
-    if (dst) {
-      if (got < frames) memset(dst + (size_t)got * fb, 0, (size_t)(frames - got) * fb);
-      dst += (size_t)frames * fb;
+    if (rs) {
+      /* `frames` input frames -> one 1 ms packet of out_frames at the DAC rate */
+      if (got < frames)
+        memset(e + 2U + 2U * got, 0,
+               (size_t)(frames - got) * 2U * sizeof(audio_out_sample_t));
+      const uint32_t out_frames = (dac_hz / 1000U) < cap ? (dac_hz / 1000U) : cap;
+      audio_out_sample_t o[2U * USB_UAC_MAX_PKT_FRAMES];
+      for (uint32_t k = 0; k < out_frames; ++k) {
+        const uint32_t num = k * frames;
+        const uint32_t i = num / out_frames;
+        const int64_t fr = (int64_t)(((num % out_frames) << 16) / out_frames);
+        for (uint32_t ch = 0; ch < 2U; ++ch) {
+          const int64_t a = e[2U * i + ch];
+          const int64_t b = e[2U * i + 2U + ch];
+          o[2U * k + ch] = (audio_out_sample_t)(a + (((b - a) * fr) >> 16));
+        }
+      }
+      convert(o, dst, out_frames, subslot);
+      dst += (size_t)out_frames * fb;
+      s_rs_prev[0] = e[2U * frames];
+      s_rs_prev[1] = e[2U * frames + 1U];
+      if (pkt_bytes) pkt_bytes[j] = (uint16_t)(out_frames * fb);
+    } else {
+      if (dst) {
+        if (got < frames) memset(dst + (size_t)got * fb, 0, (size_t)(frames - got) * fb);
+        dst += (size_t)frames * fb;
+      }
+      if (pkt_bytes) pkt_bytes[j] = (uint16_t)(frames * fb);
     }
-    if (pkt_bytes) pkt_bytes[j] = (uint16_t)(frames * fb);
     s_pkt_total++;
   }
   c->valid = true;
@@ -298,6 +343,7 @@ static void virt_update(void);
 static void playout_state(bool streaming) {
   portENTER_CRITICAL(&s_mux);
   s_t0_valid = false;
+  s_rs_prev[0] = s_rs_prev[1] = 0;
   if (!streaming) {
     /* Blocks already handed to transfers that will never report: they are
      * as played as they will get. */
@@ -587,6 +633,7 @@ esp_err_t audio_playout_set_rate(uint32_t rate_hz) {
   portENTER_CRITICAL(&s_mux);
   s_rate_hz = rate_hz;
   s_acc = 0;
+  s_rs_prev[0] = s_rs_prev[1] = 0;
   s_t0_valid = false;
   portEXIT_CRITICAL(&s_mux);
   __atomic_store_n(&s_ppm, 0, __ATOMIC_RELAXED);
