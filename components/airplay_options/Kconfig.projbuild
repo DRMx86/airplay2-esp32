@@ -328,6 +328,18 @@ menu "USB DAC Output"
             then slowly drifts against the sender; use it to find out whether
             a DAC's crackle comes from the tuned packet sizes.
 
+    config AIRPLAY_USB_DAC_VOLUME_MAX_NAME
+        string "Run the DAC's own volume at its maximum for DACs with this name"
+        default ""
+        help
+            Normally the DAC's volume control is pinned at 0 dB and all volume
+            is applied in software. A DAC whose product name contains this text
+            (case-insensitive) is set to the maximum of its volume range
+            instead. This only adds output if the DAC's range goes above 0 dB,
+            and it can clip loud material at full sender volume. The range is
+            logged at connect time ("FU n volume range ..."). Empty = off for
+            every DAC.
+
     config AIRPLAY_USB_KEEP_RUNNING
         bool "Keep the USB stream running (zeros) on pause, seek and track change"
         default y
