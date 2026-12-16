@@ -203,9 +203,9 @@ discarded at real-time speed so AirPlay keeps running.
   Samples that are already exact at 16 bits (silence, a 16-bit source at full
   volume) pass through unchanged.
 - **Louder output on a quiet DAC.** The DAC's own volume is normally pinned at
-  0 dB. **USB DAC Output → run the DAC volume at its maximum for DACs named …**
+  0 dB. **USB DAC Output → Run the DAC's own volume at its maximum for DACs with this name**
   (`menuconfig`, default empty = off) sets it to the DAC's maximum for DACs whose
-  name contains the text; the N8R2 defaults use `ZiShan`. This only helps if the
+  name contains the text; the defaults use `ZiShan`. This only helps if the
   DAC's volume range goes above 0 dB (the range is logged as
   `FU n volume range …`) and it can clip loud music at full sender volume.
 - **Not supported.** The S3's USB host has a 1 KiB FIFO, so isochronous
