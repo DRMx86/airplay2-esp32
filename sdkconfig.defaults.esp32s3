@@ -7,3 +7,8 @@ CONFIG_SPIRAM_MODE_OCT=y
 # GPIO that enables 5 V on the host VBUS, -1 if the board powers it itself.
 CONFIG_AIRPLAY_USB_VBUS_EN_GPIO=-1
 CONFIG_AIRPLAY_USB_TASK_CORE=1
+
+# The ZiShan Z1 (ES9023 + op-amp) is quieter than other dongles: run its own USB
+# volume control at its maximum (only helps if its range goes above 0 dB; the
+# range is logged). Other DACs are unaffected.
+CONFIG_AIRPLAY_USB_DAC_VOLUME_MAX_NAME="ZiShan"

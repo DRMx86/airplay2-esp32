@@ -110,6 +110,48 @@ static bool dac_lists_rate(uint32_t hz) {
   return false;
 }
 
+/* UAC2: the clock source's supported rates (GET RANGE of the sampling-frequency
+ * control: a list of min/max/res sub-ranges). Reduced to the usual audio rates
+ * so the same discrete list serves UAC1 and UAC2. Leaves the list empty
+ * (= unknown, run at the stream rate) if the DAC does not answer. */
+static esp_err_t ctrl_xfer_sync(uint8_t reqtype, uint8_t req, uint16_t val,
+                                uint16_t idx, uint8_t *data, uint16_t len);
+static void uac2_read_rates(uint8_t clock_id) {
+  static const uint32_t usual[] = {8000, 11025, 16000, 22050, 32000, 44100,
+                                   48000, 88200, 96000, 176400, 192000};
+  uint8_t d[2 + 12 * 8];
+  memset(d, 0, sizeof(d));
+  if (ctrl_xfer_sync(0xA1, 0x02, 0x0100, (uint16_t)((clock_id << 8) | s_ac_iface),
+                     d, sizeof(d)) != ESP_OK)
+    return;
+  unsigned nsub = (unsigned)(d[0] | (d[1] << 8));
+  if (nsub == 0U || nsub > 8U) return;
+  int n = 0;
+  for (size_t k = 0; k < sizeof(usual) / sizeof(usual[0]) && n < DAC_MAX_RATES; k++) {
+    for (unsigned i = 0; i < nsub; i++) {
+      const uint8_t *q = d + 2 + 12 * i;
+      const uint32_t mn = (uint32_t)(q[0] | (q[1] << 8) | (q[2] << 16) | ((uint32_t)q[3] << 24));
+      const uint32_t mx = (uint32_t)(q[4] | (q[5] << 8) | (q[6] << 16) | ((uint32_t)q[7] << 24));
+      const uint32_t rs = (uint32_t)(q[8] | (q[9] << 8) | (q[10] << 16) | ((uint32_t)q[11] << 24));
+      const uint32_t r = usual[k];
+      if (r >= mn && r <= mx && (rs == 0U || ((r - mn) % rs) == 0U)) {
+        s_dac_rates[n++] = r;
+        break;
+      }
+    }
+  }
+  s_dac_nrates = n;
+  s_dac_rate_min = s_dac_rate_max = 0;
+  if (n > 0) {
+    char rl[DAC_MAX_RATES * 8] = "";
+    size_t o = 0;
+    for (int i = 0; i < n && o + 8 < sizeof(rl); i++)
+      o += (size_t)snprintf(rl + o, sizeof(rl) - o, "%s%u", i ? "," : "",
+                            (unsigned)s_dac_rates[i]);
+    ESP_LOGI(TAG, "UAC2 clock %u rates: %s Hz", clock_id, rl);
+  }
+}
+
 /* The rate to run the DAC at for a stream of `want` Hz: `want` itself when the
  * DAC lists it (or lists nothing we can read), else 48 kHz, else 44.1 kHz,
  * else its first listed rate. */
@@ -440,15 +482,51 @@ static int16_t unity_value(int16_t mn, int16_t mx, int16_t rs) {
   return (int16_t)v;
 }
 
+/* Volume in 1/256 dB (UAC) printed as dB with two decimals. */
+static void fmt_db(char *out, size_t cap, int16_t q8) {
+  const int v = ((int)q8 * 100) / 256;
+  snprintf(out, cap, "%s%d.%02d", v < 0 ? "-" : "", abs(v) / 100, abs(v) % 100);
+}
+
+/* True when the connected DAC's name contains CONFIG_AIRPLAY_USB_DAC_VOLUME_MAX_NAME
+ * (case-insensitive). An empty option never matches, so by default every DAC is
+ * pinned at 0 dB. */
+static bool dac_volume_max_wanted(void) {
+  const char *want = CONFIG_AIRPLAY_USB_DAC_VOLUME_MAX_NAME;
+  const size_t wl = strlen(want);
+  if (wl == 0) return false;
+  char name[64];
+  usb_uac_get_dac_name(name, sizeof(name));
+  for (size_t i = 0; name[i]; i++) {
+    size_t j = 0;
+    while (j < wl && name[i + j] &&
+           ((name[i + j] | 0x20) == (want[j] | 0x20))) j++;
+    if (j == wl) return true;
+  }
+  return false;
+}
+
 static void pin_dac_volume(void) {
+  const bool to_max = dac_volume_max_wanted();
   for (int i = 0; i < s_fu_count; i++) {
     const uint8_t id = s_fu_ids[i];
     int16_t mn = 0, mx = 0, rs = 0;
-    if (fu_get_range(id, 0, &mn, &mx, &rs) == ESP_OK) {
-      (void)fu_set_volume(id, 0, unity_value(mn, mx, rs));
-    } else if (fu_get_range(id, 1, &mn, &mx, &rs) == ESP_OK) {
-      (void)fu_set_volume(id, 1, unity_value(mn, mx, rs));
-      (void)fu_set_volume(id, 2, unity_value(mn, mx, rs));
+    int ch = -1;
+    if (fu_get_range(id, 0, &mn, &mx, &rs) == ESP_OK) ch = 0;
+    else if (fu_get_range(id, 1, &mn, &mx, &rs) == ESP_OK) ch = 1;
+    if (ch < 0) continue;
+    const int16_t target = to_max ? mx : unity_value(mn, mx, rs);
+    char a[12], b[12], c[12];
+    fmt_db(a, sizeof(a), mn);
+    fmt_db(b, sizeof(b), mx);
+    fmt_db(c, sizeof(c), target);
+    ESP_LOGI(TAG, "FU %u volume range %s..%s dB, set %s dB%s", id, a, b, c,
+             to_max ? " (max)" : "");
+    if (ch == 0) {
+      (void)fu_set_volume(id, 0, target);
+    } else {
+      (void)fu_set_volume(id, 1, target);
+      (void)fu_set_volume(id, 2, target);
     }
   }
   for (int i = 0; i < s_fu_count; i++) (void)fu_set_mute(s_fu_ids[i], false);
@@ -845,6 +923,10 @@ static void setup_device(uint8_t addr) {
            s_out_subslot * 8U, s_out_bits, s_ac_iface, s_clock_count, s_fu_count,
            s_mixer_id);
 
+  if (s_uac_ver == 2) {
+    const uint8_t clk = s_clock_count > 0 ? s_clock_ids[0] : s_clock_id;
+    if (clk) uac2_read_rates(clk);
+  }
   const uint32_t stream_hz = s_cbs->rate();
   const uint32_t hz = usb_uac_dac_rate_for(stream_hz);
   s_dac_hz = hz;

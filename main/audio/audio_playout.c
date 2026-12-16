@@ -137,6 +137,13 @@ static void wake_waiter(void) {
 /* ── Sample conversion ───────────────────────────────────────────────────────
  * The chain is 32-bit (full scale 2^31, audio_out_sample.h); the DAC takes
  * 16, 24 or 32-bit slots, left-justified, little endian. */
+/* TPDF dither (+-1 LSB at 16 bits) for the 16-bit conversion. Plain rounding of
+ * an attenuated signal leaves quantisation error that is correlated with the
+ * music and sounds grainy. A sample whose low 16 bits are already zero (digital
+ * silence, or a 16-bit source at unity gain) has no error to hide and passes
+ * through bit-exact, so lossless 16-bit playback at full volume is untouched. */
+static uint32_t s_dither = 0x2545F491u;
+
 static void convert(const audio_out_sample_t *src, uint8_t *dst, uint32_t frames,
                     unsigned subslot) {
   const uint32_t n = frames * 2U;
@@ -153,10 +160,21 @@ static void convert(const audio_out_sample_t *src, uint8_t *dst, uint32_t frames
         dst += 3;
       }
       break;
-    default: /* 2: round to 16 bits, saturating */
+    default: /* 2: dither, round to 16 bits, saturating */
       for (uint32_t i = 0; i < n; ++i) {
         const int32_t v = src[i];
-        const int32_t s = v > 0x7FFF7FFF ? 0x7FFF : (int32_t)((v + 0x8000) >> 16);
+        int32_t s;
+        if ((v & 0xFFFF) == 0) {
+          s = v >> 16; /* exact: nothing to dither */
+        } else {
+          s_dither = s_dither * 1664525u + 1013904223u;
+          const int32_t r1 = (int32_t)(s_dither >> 16);
+          s_dither = s_dither * 1664525u + 1013904223u;
+          const int32_t r2 = (int32_t)(s_dither >> 16);
+          const int64_t t = (int64_t)v + 0x8000 + (r1 + r2 - 65535);
+          const int64_t q = t >> 16;
+          s = q > 32767 ? 32767 : (q < -32768 ? -32768 : (int32_t)q);
+        }
         dst[0] = (uint8_t)s;
         dst[1] = (uint8_t)(s >> 8);
         dst += 2;
