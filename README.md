@@ -17,7 +17,7 @@
 > set up for the **ESP32-S3 N8R2** (8 MB flash, 2 MB quad PSRAM). **This branch
 > (`airplay-to-usb-uac-n8r2`) outputs to a USB DAC dongle** (USB Audio Class
 > 1.0 / 2.0) on the S3's native USB port instead of an I2S DAC; the I2S version
-> lives on the `n16r8-i2s-ci` branch, the N16R8 USB version on `airplay-to-usb-uac-n16r8`. **The 2 MB PSRAM is tight: the buffers are reduced (see below) and this build has not been run on hardware.** A GitHub Actions workflow builds the
+> lives on the `n16r8-i2s-ci` branch, the N16R8 USB version on `airplay-to-usb-uac-n16r8`. **The 2 MB PSRAM is tight: the buffers are reduced (see below).** It has been run on hardware with a ZiShan Z1 and a Dell AC511 soundbar. A GitHub Actions workflow builds the
 > firmware (see [Prebuilt firmware (GitHub Actions)](#prebuilt-firmware-github-actions)).
 > The USB host code is derived from the `webradio-to-USB-Audio` branch of
 > [DRMx86/AirPlay-to-USB-Audio](https://github.com/DRMx86/AirPlay-to-USB-Audio).
@@ -179,6 +179,41 @@ discarded at real-time speed so AirPlay keeps running.
 > high speed is not supported, and 96 kHz and above are not offered by
 > AirPlay anyway. Flash and monitor through the **UART** port: while the USB
 > host is active the native port cannot be used for flashing or logging.
+
+### USB DAC compatibility and sound quality
+
+- **Hubs.** USB host hub support is enabled, so DACs that sit behind an internal
+  hub (soundbars, some docks) enumerate. A device that exposes no audio
+  interface (a phone or player in file-transfer mode) is skipped; the log lists
+  each non-audio interface it finds.
+- **Volume knob and buttons.** If the DAC also has HID media keys (the Dell
+  AC511's rotary knob, play/pause, next, previous, mute), they are read and sent
+  to the AirPlay sender as remote commands. The sender stays the volume master:
+  a knob turn is one volume step on the iPhone / Mac. This works without any
+  GPIO buttons and needs an AirPlay session to be connected.
+- **DACs that do not take the stream's rate.** The firmware reads the sample
+  rates the DAC lists (UAC 1.0 format descriptor, UAC 2.0 clock source). If the
+  stream's rate (44.1 kHz for realtime ALAC) is not listed, the DAC is run at
+  48 kHz and the audio is resampled with linear interpolation. The log shows the
+  list (`rates: ...`) and `DAC does not list 44100 Hz: running it at 48000 Hz,
+  resampling`. DACs that list the rate, and any DAC whose list cannot be read,
+  are not resampled.
+- **16-bit DACs.** When the output is rounded to 16 bits it is dithered (TPDF,
+  ±1 LSB), which avoids the grainy sound of plain rounding at lower volumes.
+  Samples that are already exact at 16 bits (silence, a 16-bit source at full
+  volume) pass through unchanged.
+- **Louder output on a quiet DAC.** The DAC's own volume is normally pinned at
+  0 dB. **USB DAC Output → run the DAC volume at its maximum for DACs named …**
+  (`menuconfig`, default empty = off) sets it to the DAC's maximum for DACs whose
+  name contains the text; the N8R2 defaults use `ZiShan`. This only helps if the
+  DAC's volume range goes above 0 dB (the range is logged as
+  `FU n volume range …`) and it can clip loud music at full sender volume.
+- **Not supported.** The S3's USB host has a 1 KiB FIFO, so isochronous
+  endpoints that declare more than about 596 bytes per packet cannot be opened.
+  Some full-speed players that declare 1023-byte endpoints (for example a Sony
+  Walkman in USB-audio mode) fail with `EP MPS (1023) exceeds supported limit`.
+  Asynchronous DACs are streamed without their feedback endpoint, so a slow
+  clock drift between the DAC and the stream is possible on those.
 
 ### Speaker wiring
 
@@ -541,6 +576,8 @@ saved Wi-Fi and EQ) to see the new default.
 | AirPlay works but the speaker cannot be added to Apple Home | Enable HomeKit and use model `AirPlaySpeaker1,1` in **AirPlay Receiver**; see [Apple Home / HomeKit](#apple-home--homekit). |
 | No sound | **Mute** buttons and **Source mode** on `/eq`; PCM5102A **XSMT** jumper; wiring of BCLK / LRCK / DATA; amplifier enable GPIO. |
 | Dropouts | Wi-Fi signal at the speaker (`/speedtest`, RSSI on the main page). |
+| USB DAC sounds distorted or too fast | The log line `rates: …` and `DAC does not list 44100 Hz …`; see [USB DAC compatibility](#usb-dac-compatibility-and-sound-quality). |
+| USB DAC not found | `USB device attached` in the log, then the `AS iface=…` / `iface=… class=…` lines: a device with no audio-streaming interface, or `EP MPS … exceeds supported limit`, is not usable. |
 | Speaker early or late in a group | **Output Latency** of that board (DSP, external processors). |
 | Only one channel plays | **Source mode** on `/eq`: *Left input* / *Right input* play one channel on purpose. |
 
