@@ -302,10 +302,11 @@ static bool send_retransmit_request(uint16_t first_missing, uint16_t count) {
   return sent;
 }
 
-/* Outcome of one packet. Only RT_PKT_FAILED means the media is truly lost;
- * RT_PKT_SINK_REJECTED means the packet decoded fine but the PCM sink refused
- * it (stale frame, timeline reset, ring page busy), so asking the sender for
- * it again can only add load. */
+/* Outcome of one packet. RT_PKT_SINK_REJECTED means the packet decoded fine
+ * but the PCM sink could not take it yet (timeline reset waiting for the
+ * sender's anchor, ring page busy or still protected, generation change).
+ * That is recoverable, so it is re-requested like a failed packet; the sink
+ * returns true for packets that are simply too late, which end the retries. */
 typedef enum {
   RT_PKT_OK = 0,
   RT_PKT_FAILED,
@@ -937,15 +938,15 @@ static void alac_worker_task(void *arg) {
       if (may_clear_missing) {
         (void)queue_resend_event(RT_RESEND_EVENT_RECEIVED, ext_seq, 1U, 0U);
       }
-    } else if (result == RT_PKT_FAILED) {
-      /* A packet that arrived but failed decrypt/decode is still a media hole.
-       * Ask Apple for it again instead of pretending the sequence was valid. */
-      (void)queue_resend_event(RT_RESEND_EVENT_MISSING, ext_seq, 1U, rtp);
     } else {
-      /* Decoded fine but refused by the PCM sink. Re-requesting it would only
-       * bring the same packet back and repeat the decrypt/decode on a busy
-       * core, so count it and move on. */
-      (void)__atomic_add_fetch(&s_rt.sink_rejects, 1U, __ATOMIC_RELAXED);
+      /* A packet that failed decrypt/decode, or that the PCM sink could not
+       * take yet (before the sender's anchor, ring busy), is still a media
+       * hole. Ask the sender for it again instead of pretending the sequence
+       * was valid. */
+      if (result == RT_PKT_SINK_REJECTED) {
+        (void)__atomic_add_fetch(&s_rt.sink_rejects, 1U, __ATOMIC_RELAXED);
+      }
+      (void)queue_resend_event(RT_RESEND_EVENT_MISSING, ext_seq, 1U, rtp);
     }
 
     release_packet_slot(slot);

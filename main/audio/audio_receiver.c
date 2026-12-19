@@ -2579,7 +2579,9 @@ static bool realtime_pcm_sink_locked(uint32_t rtp, int16_t *pcm, size_t frames,
   }
 
   if (snap.anchor_valid && frame_is_fully_stale(rtp, &snap, NULL)) {
-    return false;
+    /* Too late to ever be played: handled, not missing. Returning false here
+     * made the receiver re-request a packet that can never be used. */
+    return true;
   }
 
   /* Once the chronological EQ cursor has passed an RTP range, a late RTX
