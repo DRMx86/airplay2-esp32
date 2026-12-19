@@ -21,6 +21,7 @@
 #include "freertos/task.h"
 #include "network/socket_utils.h"
 #include "network/ptp_clock.h"
+#include "pcm_rtp_ring.h"
 #include "airplay_log.h"
 
 #define RT_PACKET_MAX             8192U
@@ -116,6 +117,10 @@ typedef struct {
   TickType_t missing_since;
   TickType_t last_nack;
   uint8_t nack_count;
+  /* The packet arrived but the staging ring could not take it yet (the sender
+   * runs more than one ring-span ahead). Asking for it again before it is
+   * inside the ring window only brings back a packet that is refused again. */
+  bool ring_wait;
 } missing_slot_t;
 
 typedef enum {
@@ -126,6 +131,7 @@ typedef enum {
 
 typedef struct {
   uint8_t kind;
+  bool ring_wait;
   uint16_t count;
   uint32_t ext_seq;
   uint32_t rtp;
@@ -424,11 +430,13 @@ static bool queue_work_packet(rt_packet_slot_t *slot) {
   return queued;
 }
 
-static bool queue_resend_event(uint8_t kind, uint32_t ext_seq, uint16_t count,
-                               uint32_t rtp) {
+static bool queue_resend_event_ex(uint8_t kind, uint32_t ext_seq,
+                                  uint16_t count, uint32_t rtp,
+                                  bool ring_wait) {
   if (!s_rt.resend_event_q || count == 0) return false;
   rt_resend_event_t ev = {
-      .kind = kind, .count = count, .ext_seq = ext_seq, .rtp = rtp,
+      .kind = kind, .ring_wait = ring_wait, .count = count, .ext_seq = ext_seq,
+      .rtp = rtp,
   };
   if (xQueueSend(s_rt.resend_event_q, &ev, 0) == pdTRUE) return true;
   uint32_t *counter = kind == RT_RESEND_EVENT_MISSING
@@ -442,6 +450,11 @@ static bool queue_resend_event(uint8_t kind, uint32_t ext_seq, uint16_t count,
     if (xQueueSend(s_rt.resend_event_q, &ev, 1) == pdTRUE) return true;
   }
   return false;
+}
+
+static bool queue_resend_event(uint8_t kind, uint32_t ext_seq, uint16_t count,
+                               uint32_t rtp) {
+  return queue_resend_event_ex(kind, ext_seq, count, rtp, false);
 }
 
 static bool missing_time_to_play_us(const missing_slot_t *slot,
@@ -483,7 +496,8 @@ static bool missing_find_min(uint32_t *min_ext) {
 }
 
 static void missing_add_range(uint32_t first_ext, uint16_t count,
-                              uint32_t first_rtp, TickType_t now) {
+                              uint32_t first_rtp, TickType_t now,
+                              bool ring_wait) {
   if (!s_rt.missing || count == 0) return;
 
   uint32_t min_active = 0;
@@ -529,6 +543,7 @@ static void missing_add_range(uint32_t first_ext, uint16_t count,
       slot->ext_seq = ext;
       slot->missing_rtp = first_rtp + (uint32_t)i * frame_samples;
       slot->missing_since = now;
+      slot->ring_wait = ring_wait;
       if (s_rt.active_missing_count != UINT16_MAX) {
         s_rt.active_missing_count++;
       }
@@ -554,6 +569,16 @@ static bool missing_slot_due(const missing_slot_t *slot, TickType_t now) {
       time_to_play_us <= (int64_t)RT_RESEND_LAST_REQUEST_MS * 1000LL) {
     return false;
   }
+  if (slot->ring_wait && deadline_valid) {
+    /* Only ask once the packet is inside the staging ring's window (the ring
+     * span minus four slots of margin for the staging cursor), so the
+     * retransmit is stored instead of refused again. */
+    const int32_t rate = s_rt.cfg.format.sample_rate > 0
+                             ? s_rt.cfg.format.sample_rate : 44100;
+    const int64_t window_frames =
+        (int64_t)PCM_RTP_RING_FRAMES - 4 * (int64_t)PCM_RTP_SLOT_FRAMES;
+    if (time_to_play_us > window_frames * 1000000LL / rate) return false;
+  }
   if (slot->nack_count == 0U) return true;
   if (!deadline_valid) return false;
   return (now - slot->last_nack) >= pdMS_TO_TICKS(RT_RESEND_RETRY_MS);
@@ -562,7 +587,8 @@ static bool missing_slot_due(const missing_slot_t *slot, TickType_t now) {
 static void resend_process_event(const rt_resend_event_t *ev) {
   if (!ev) return;
   if (ev->kind == RT_RESEND_EVENT_MISSING) {
-    missing_add_range(ev->ext_seq, ev->count, ev->rtp, xTaskGetTickCount());
+    missing_add_range(ev->ext_seq, ev->count, ev->rtp, xTaskGetTickCount(),
+                      ev->ring_wait);
   } else if (ev->kind == RT_RESEND_EVENT_RECEIVED) {
     missing_mark_received(ev->ext_seq);
   }
@@ -943,10 +969,12 @@ static void alac_worker_task(void *arg) {
        * take yet (before the sender's anchor, ring busy), is still a media
        * hole. Ask the sender for it again instead of pretending the sequence
        * was valid. */
-      if (result == RT_PKT_SINK_REJECTED) {
+      const bool rejected = result == RT_PKT_SINK_REJECTED;
+      if (rejected) {
         (void)__atomic_add_fetch(&s_rt.sink_rejects, 1U, __ATOMIC_RELAXED);
       }
-      (void)queue_resend_event(RT_RESEND_EVENT_MISSING, ext_seq, 1U, rtp);
+      (void)queue_resend_event_ex(RT_RESEND_EVENT_MISSING, ext_seq, 1U, rtp,
+                                  rejected);
     }
 
     release_packet_slot(slot);
